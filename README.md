@@ -97,6 +97,32 @@ After 15 epochs on RTX 4060:
 5. **Analysis** — Model capacity vs performance, computational complexity
 6. **Conclusion** — Findings, limitations (no raw images), future work
 
+## AutoDL 快速上手 (32GB 服务器)
+
+```bash
+# 1. 租用实例（推荐：PyTorch 2.0 + CUDA 12.1 镜像）
+# 镜像选择: "PyTorch 2.0 / 2.1 / 2.2" 均可
+
+# 2. 连接到实例后，克隆代码
+git clone https://github.com/CHZarles/image-captioning-transformer.git
+cd image-captioning-transformer
+
+# 3. 下载数据集（自动从 Karpathy 源下载）
+# 约 50MB，数据集 + VGG 特征已包含
+wget -q https://cs.stanford.edu/people/karpathy/deepimagesent/flickr8k.zip
+unzip -q flickr8k.zip -d /tmp/
+mv /tmp/flickr8k data/
+
+# 4. 运行（32GB 可以跑大模型，batch_size 也可以加大）
+python train.py \
+  --output_name large --epochs 15 \
+  --batch_size 128 --embed_dim 384 \
+  --num_layers 6 --num_heads 12 --lr 1e-3
+
+# 5. 预期时间
+# Large (embed=384, 6层, bs=128): ~10-15 min/epoch → 约 2.5 小时
+```
+
 ## Notes
 
 - The project uses pre-extracted VGG features due to network restrictions

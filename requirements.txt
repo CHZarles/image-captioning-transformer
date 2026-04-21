@@ -1,0 +1,9 @@
+torch>=2.0
+torchvision>=0.15
+scipy
+nltk
+pillow
+requests
+numpy
+tqdm
+matplotlib
