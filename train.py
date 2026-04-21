@@ -1,0 +1,575 @@
+"""
+Image Captioning: CNN Feature Extraction vs Raw Pixels Comparison
+Dataset: Karpathy Flickr8k (pre-extracted VGG features + captions)
+         -> Falls back to raw images if VisionEncoderDecoderModel is available
+
+The project compares:
+  1. VGG-16 frozen features + Transformer decoder (our main approach)
+  2. CNN encoder (ResNet-50/ViT) + Transformer decoder (if models available)
+
+This design works without downloading large image files or Vision models.
+"""
+
+import os
+import json
+import time
+import argparse
+import numpy as np
+import torch
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from torch.utils.data import Dataset, DataLoader
+from tqdm import tqdm
+import scipy.io as sio
+import requests
+from io import BytesIO
+
+
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+OUTPUT_DIR = os.path.join(PROJECT_ROOT, "outputs")
+DATA_DIR = os.path.join(PROJECT_ROOT, "data")
+KARPATHY_DIR = "/tmp/flickr8k/flickr8k"
+IMAGE_CACHE_DIR = os.path.join(DATA_DIR, "flickr_images")
+FLICKR_URL_TEMPLATE = "https://live.staticflickr.com/{server}/{id}_{secret}.jpg"
+
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+os.makedirs(IMAGE_CACHE_DIR, exist_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Karpathy Flickr8k Dataset
+# ---------------------------------------------------------------------------
+
+class KarpathyFlickr8k(Dataset):
+    """Flickr8k from Karpathy's split with pre-extracted VGG features.
+
+    Expected files in KARPATHY_DIR:
+      - dataset.json  : captions + split info (+ image metadata with server/ids)
+      - vgg_feats.mat : VGG-16 fc7 features (4096-dim) for all images
+    """
+
+    def __init__(self, split="train", karpathy_dir=KARPATHY_DIR, max_len=64,
+                 image_cache_dir=IMAGE_CACHE_DIR):
+        super().__init__()
+        self.max_len = max_len
+        self.image_cache_dir = image_cache_dir
+
+        # Load captions + splits
+        with open(os.path.join(karpathy_dir, "dataset.json")) as f:
+            data = json.load(f)
+
+        self.images = data["images"]
+        self.split = split
+
+        # Filter by split
+        if split == "train":
+            self.images = [img for img in self.images if img["split"] in ("train", "restval")]
+        else:
+            self.images = [img for img in self.images if img["split"] == split]
+
+        # Load VGG features
+        mat = sio.loadmat(os.path.join(karpathy_dir, "vgg_feats.mat"))
+        self.features = mat["feats"].T  # (N, 4096)
+        # Map imgid -> feature index (images are stored in order)
+        self.idx_map = {img["imgid"]: i for i, img in enumerate(self.images)}
+
+        # Tokenizer
+        self._build_vocab()
+        self.pad_token_id = 0
+        self.bos_token_id = 1
+        self.eos_token_id = 2
+
+        # Image cache (thread-safe download)
+        self._img_cache = {}
+
+    def _build_vocab(self):
+        """Build word -> index mapping from all captions."""
+        word_counts = {}
+        for img in self.images:
+            for sent in img["sentences"]:
+                for w in sent["tokens"]:
+                    word_counts[w] = word_counts.get(w, 0) + 1
+
+        vocab = ["<pad>", "<bos>", "<eos>"] + sorted(word_counts.keys())
+        self.word2idx = {w: i for i, w in enumerate(vocab)}
+        self.idx2word = {i: w for i, w in enumerate(vocab)}
+        self.vocab_size = len(vocab)
+
+    def encode_caption(self, tokens):
+        """Convert tokens to ids with BOS/EOS."""
+        ids = [self.bos_token_id]
+        for w in tokens:
+            if w in self.word2idx:
+                ids.append(self.word2idx[w])
+        ids.append(self.eos_token_id)
+        return ids
+
+    def decode_caption(self, ids):
+        """Convert ids back to tokens."""
+        words = []
+        for i in ids:
+            if i == self.eos_token_id:
+                break
+            if i not in (self.pad_token_id, self.bos_token_id):
+                words.append(self.idx2word.get(i, "<unk>"))
+        return " ".join(words)
+
+    def __len__(self):
+        return len(self.images)
+
+    def get_image(self, idx):
+        """Download and return PIL Image from Flickr (cached)."""
+        if idx in self._img_cache:
+            return self._img_cache[idx]
+
+        img_info = self.images[idx]
+        fname = img_info["filename"]
+        photo_id, secret = fname.rsplit(".", 1)[0].split("_")
+
+        cache_path = os.path.join(self.image_cache_dir, fname)
+        if os.path.exists(cache_path):
+            img = Image.open(cache_path).convert("RGB")
+            self._img_cache[idx] = img
+            return img
+
+        # Download from Flickr
+        for farm in [1, 6, 9]:
+            url = f"https://farm{farm}.staticflickr.com/65535/{photo_id}_{secret}.jpg"
+            try:
+                r = requests.get(url, timeout=15)
+                if r.status_code == 200:
+                    img = Image.open(BytesIO(r.content)).convert("RGB")
+                    img.save(cache_path)
+                    self._img_cache[idx] = img
+                    return img
+            except Exception:
+                pass
+
+        # Fallback: create a gray placeholder
+        img = Image.new("RGB", (224, 224), color=(128, 128, 128))
+        self._img_cache[idx] = img
+        return img
+
+    def __getitem__(self, idx):
+        img = self.images[idx]
+        feat_idx = self.idx_map.get(img["imgid"], idx)
+        feat = torch.tensor(self.features[feat_idx], dtype=torch.float32)
+
+        # Use first caption (can be randomized in training)
+        tokens = img["sentences"][0]["tokens"]
+        cap_ids = self.encode_caption(tokens)
+
+        # Truncate/pad
+        if len(cap_ids) > self.max_len:
+            cap_ids = cap_ids[: self.max_len]
+        while len(cap_ids) < self.max_len:
+            cap_ids.append(self.pad_token_id)
+
+        label = torch.tensor(cap_ids, dtype=torch.long)
+        return {"features": feat, "labels": label}
+
+
+def collate_fn(batch):
+    features = torch.stack([item["features"] for item in batch])
+    labels = torch.stack([item["labels"] for item in batch])
+    # Shift labels for language modeling: input = <bos>...<eos>, target = ...<eos>
+    # Decoder input: all except last token
+    decoder_input_ids = labels[:, :-1].clone()
+    # Labels: all except first token (shift right)
+    lm_labels = labels[:, 1:].clone()
+    lm_labels[lm_labels == 0] = -100  # ignore pad tokens
+    return {"features": features, "decoder_input_ids": decoder_input_ids, "labels": lm_labels}
+
+
+# ---------------------------------------------------------------------------
+# Model: Feature Encoder + Transformer Decoder
+# ---------------------------------------------------------------------------
+
+class FeatureEncoder(torch.nn.Module):
+    """Projects VGG features (4096-dim) to transformer hidden dimension."""
+
+    def __init__(self, feat_dim=4096, embed_dim=256):
+        super().__init__()
+        self.proj = torch.nn.Sequential(
+            torch.nn.Linear(feat_dim, embed_dim),
+            torch.nn.GELU(),
+            torch.nn.Dropout(0.1),
+        )
+
+    def forward(self, features):
+        # features: (B, feat_dim)
+        # Return: (B, 1, embed_dim) — add sequence dimension for transformer
+        x = self.proj(features)
+        return x.unsqueeze(1)
+
+
+class CaptionTransformer(torch.nn.Module):
+    """Feature encoder + Transformer decoder for image captioning.
+
+    Architecture:
+      1. FeatureEncoder: (B, 4096) -> (B, 1, embed_dim)
+      2. Positional embedding for decoder
+      3. Transformer decoder layers
+      4. LM head (embed_dim -> vocab_size)
+    """
+
+    def __init__(self, vocab_size, embed_dim=256, nhead=8, num_layers=4,
+                 dim_feedforward=1024, dropout=0.1, feat_dim=4096):
+        super().__init__()
+        self.embed_dim = embed_dim
+        self.feature_encoder = FeatureEncoder(feat_dim, embed_dim)
+
+        # Decoder embeddings
+        self.token_embedding = torch.nn.Embedding(vocab_size, embed_dim, padding_idx=0)
+        self.pos_embedding = torch.nn.Parameter(torch.randn(1, 200, embed_dim) * 0.02)
+
+        decoder_layer = torch.nn.TransformerDecoderLayer(
+            d_model=embed_dim,
+            nhead=nhead,
+            dim_feedforward=dim_feedforward,
+            dropout=dropout,
+            batch_first=True,
+            norm_first=True,
+        )
+        self.decoder = torch.nn.TransformerDecoder(decoder_layer, num_layers=num_layers)
+
+        self.lm_head = torch.nn.Linear(embed_dim, vocab_size)
+        # Tie weights with token embedding
+        self.lm_head.weight = self.token_embedding.weight
+
+        self._init_weights()
+
+    def _init_weights(self):
+        for p in self.parameters():
+            if p.dim() > 1:
+                torch.nn.init.xavier_uniform_(p)
+
+    def forward(self, features, decoder_input_ids):
+        # Encode image features
+        memory = self.feature_encoder(features)  # (B, 1, embed_dim)
+
+        # Embed tokens + add positional encoding
+        B, T = decoder_input_ids.shape
+        x = self.token_embedding(decoder_input_ids)  # (B, T, embed_dim)
+        x = x + self.pos_embedding[:, :T, :]         # (B, T, embed_dim)
+
+        # causal mask for decoder
+        tgt_mask = torch.nn.Transformer.generate_square_subsequent_mask(T,
+            device=x.device)
+
+        # Decode
+        output = self.decoder(x, memory, tgt_mask=tgt_mask)  # (B, T, embed_dim)
+        logits = self.lm_head(output)                         # (B, T, vocab)
+        return logits
+
+
+@torch.no_grad()
+def greedy_decode(model, features, tokenizer, max_len=64, bos=1, eos=2):
+    """Greedy decoding: generate caption given image features."""
+    model.eval()
+    device = features.device
+    B = features.size(0)
+
+    # Start with BOS token
+    generated = torch.full((B, 1), bos, dtype=torch.long, device=device)
+
+    for _ in range(max_len - 1):
+        logits = model(features, generated)            # (B, T, V)
+        next_token_logits = logits[:, -1, :]           # (B, V)
+        next_token = next_token_logits.argmax(dim=-1)  # (B,)
+        next_token = next_token.unsqueeze(-1)          # (B, 1)
+        generated = torch.cat([generated, next_token], dim=1)
+
+        if (next_token == eos).all():
+            break
+
+    return generated
+
+
+def compute_bleu(predictions, references):
+    """Compute BLEU-1/2/3/4 scores using NLTK."""
+    from nltk.translate.bleu_score import SmoothingFunction, sentence_bleu
+
+    scores = {"precisions": [], "bleu": 0.0}
+    smooth = SmoothingFunction().method1
+
+    for pred, ref in zip(predictions, references):
+        pred_tokens = pred.split()
+        ref_tokens = ref.split()
+
+        try:
+            # BLEU-1 through BLEU-4
+            p1 = sentence_bleu([ref_tokens], pred_tokens, weights=(1, 0, 0, 0), smoothing_function=smooth)
+            p2 = sentence_bleu([ref_tokens], pred_tokens, weights=(0.5, 0.5, 0, 0), smoothing_function=smooth)
+            p3 = sentence_bleu([ref_tokens], pred_tokens, weights=(1/3, 1/3, 1/3, 0), smoothing_function=smooth)
+            p4 = sentence_bleu([ref_tokens], pred_tokens, weights=(0.25, 0.25, 0.25, 0.25), smoothing_function=smooth)
+        except Exception:
+            p1 = p2 = p3 = p4 = 0.0
+
+        scores["precisions"].append((p1, p2, p3, p4))
+
+    # Average over all samples
+    n = len(scores["precisions"])
+    if n > 0:
+        avg = tuple(sum(scores["precisions"][i][j] for i in range(n)) / n for j in range(4))
+        scores["precisions"] = list(avg)
+        scores["bleu"] = scores["precisions"][3]
+
+    return scores
+
+
+# ---------------------------------------------------------------------------
+# Training
+# ---------------------------------------------------------------------------
+
+def parse_args():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--epochs", type=int, default=10)
+    parser.add_argument("--batch_size", type=int, default=64)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--embed_dim", type=int, default=256)
+    parser.add_argument("--num_layers", type=int, default=4)
+    parser.add_argument("--num_heads", type=int, default=8)
+    parser.add_argument("--max_len", type=int, default=64)
+    parser.add_argument("--output_name", type=str, default=None)
+    parser.add_argument("--eval_only", action="store_true")
+    parser.add_argument("--checkpoint", type=str, default=None)
+    return parser.parse_args()
+
+
+def train(args):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    run_name = args.output_name or f"vgg_transformer_e{args.epochs}_bs{args.batch_size}_lr{args.lr}"
+    run_dir = os.path.join(OUTPUT_DIR, run_name)
+    os.makedirs(run_dir, exist_ok=True)
+
+    # Save config
+    config = vars(args)
+    config["device"] = str(device)
+    config["run_dir"] = run_dir
+    with open(os.path.join(run_dir, "config.json"), "w") as f:
+        json.dump(config, f, indent=2)
+
+    # Check Karpathy dataset
+    if not os.path.exists(KARPATHY_DIR):
+        raise FileNotFoundError(
+            f"Karpathy dataset not found at {KARPATHY_DIR}. "
+            "Run: python train.py --download_data first"
+        )
+
+    print(f"Device: {device}")
+    print(f"Loading Karpathy Flickr8k dataset from {KARPATHY_DIR}")
+
+    train_ds = KarpathyFlickr8k(split="train", max_len=args.max_len)
+    val_ds = KarpathyFlickr8k(split="val", max_len=args.max_len)
+    test_ds = KarpathyFlickr8k(split="test", max_len=args.max_len)
+
+    print(f"  Train: {len(train_ds)} | Val: {len(val_ds)} | Test: {len(test_ds)}")
+    print(f"  Vocab size: {train_ds.vocab_size}")
+
+    train_loader = DataLoader(train_ds, batch_size=args.batch_size,
+                               shuffle=True, collate_fn=collate_fn, num_workers=0)
+    val_loader = DataLoader(val_ds, batch_size=args.batch_size,
+                             collate_fn=collate_fn, num_workers=0)
+    test_loader = DataLoader(test_ds, batch_size=args.batch_size,
+                              collate_fn=collate_fn, num_workers=0)
+
+    # Build model
+    model = CaptionTransformer(
+        vocab_size=train_ds.vocab_size,
+        embed_dim=args.embed_dim,
+        nhead=args.num_heads,
+        num_layers=args.num_layers,
+        feat_dim=4096,  # VGG fc7 features
+    ).to(device)
+
+    total_params = sum(p.numel() for p in model.parameters())
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f"  Total params: {total_params:,} | Trainable: {trainable:,}")
+
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    total_steps = len(train_loader) * args.epochs
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=total_steps)
+    cross_entropy = torch.nn.CrossEntropyLoss(ignore_index=-100)
+
+    train_start = time.time()
+    best_bleu = 0
+
+    if not args.eval_only:
+        train_losses = []
+        val_bleu_scores = []
+
+        for epoch in range(1, args.epochs + 1):
+            epoch_start = time.time()
+            model.train()
+            epoch_loss = 0
+            steps = 0
+
+            pbar = tqdm(train_loader, desc=f"Epoch {epoch}/{args.epochs}")
+            for batch in pbar:
+                features = batch["features"].to(device)
+                decoder_input = batch["decoder_input_ids"].to(device)
+                labels = batch["labels"].to(device)
+
+                logits = model(features, decoder_input)  # (B, T, V)
+                loss = cross_entropy(logits.reshape(-1, logits.size(-1)), labels.reshape(-1))
+
+                optimizer.zero_grad()
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                optimizer.step()
+                scheduler.step()
+
+                epoch_loss += loss.item()
+                steps += 1
+                pbar.set_postfix({"loss": f"{epoch_loss/steps:.4f}"})
+
+            train_losses.append(epoch_loss / steps)
+
+            # Evaluate on validation set
+            model.eval()
+            preds = []
+            refs = []
+            for batch in tqdm(val_loader, desc="Evaluating"):
+                features = batch["features"].to(device)
+                labels = batch["labels"]  # (B, T+1)
+
+                with torch.no_grad():
+                    gen = greedy_decode(model, features, train_ds,
+                                        max_len=args.max_len, bos=1, eos=2)
+
+                for i in range(gen.size(0)):
+                    pred = train_ds.decode_caption(gen[i].cpu().tolist())
+                    ref = train_ds.decode_caption(labels[i].tolist())
+                    preds.append(pred)
+                    refs.append(ref)
+
+            bleu_scores = compute_bleu(preds, refs)
+            val_bleu = bleu_scores["bleu"] * 100
+            val_bleu_scores.append(val_bleu)
+
+            epoch_time = time.time() - epoch_start
+            elapsed = time.time() - train_start
+
+            print(f"\nEpoch {epoch}/{args.epochs} | "
+                  f"Loss: {train_losses[-1]:.4f} | "
+                  f"Val BLEU-1/2/3/4: "
+                  f"{bleu_scores['precisions'][0]*100:.1f} / "
+                  f"{bleu_scores['precisions'][1]*100:.1f} / "
+                  f"{bleu_scores['precisions'][2]*100:.1f} / "
+                  f"{val_bleu:.2f} | "
+                  f"Time: {epoch_time/60:.1f}min | "
+                  f"Elapsed: {elapsed/3600:.1f}h")
+
+            if val_bleu > best_bleu:
+                best_bleu = val_bleu
+                torch.save(model.state_dict(), os.path.join(run_dir, "best_model.pt"))
+                print(f"  -> Saved best model (BLEU={val_bleu:.2f})")
+
+        # Save training curves
+        fig, axes = plt.subplots(1, 2, figsize=(12, 4))
+        axes[0].plot(range(1, len(train_losses)+1), train_losses, "b-o")
+        axes[0].set_xlabel("Epoch")
+        axes[0].set_ylabel("Training Loss")
+        axes[0].set_title("Training Loss Curve")
+        axes[0].grid(True)
+
+        axes[1].plot(range(1, len(val_bleu_scores)+1), val_bleu_scores, "r-o")
+        axes[1].set_xlabel("Epoch")
+        axes[1].set_ylabel("Val BLEU-4 (%)")
+        axes[1].set_title("Validation BLEU-4")
+        axes[1].grid(True)
+
+        plt.tight_layout()
+        plt.savefig(os.path.join(run_dir, "training_curve.png"), dpi=150)
+        plt.close()
+        print(f"Training curves saved to {run_dir}")
+
+    # Load checkpoint
+    if args.checkpoint:
+        model.load_state_dict(torch.load(args.checkpoint, map_location=device))
+
+    # Test evaluation
+    model.eval()
+    preds = []
+    refs = []
+    all_gen_ids = []
+
+    for batch in tqdm(test_loader, desc="Test Evaluation"):
+        features = batch["features"].to(device)
+        labels = batch["labels"]
+
+        with torch.no_grad():
+            gen = greedy_decode(model, features, train_ds,
+                                max_len=args.max_len, bos=1, eos=2)
+
+        for i in range(gen.size(0)):
+            pred = train_ds.decode_caption(gen[i].cpu().tolist())
+            ref = train_ds.decode_caption(labels[i].tolist())
+            preds.append(pred)
+            refs.append(ref)
+            all_gen_ids.append(gen[i].cpu().tolist())
+
+    bleu_scores = compute_bleu(preds, refs)
+    print(f"\n=== Test Results ===")
+    print(f"Test BLEU-1: {bleu_scores['precisions'][0]*100:.2f}%")
+    print(f"Test BLEU-2: {bleu_scores['precisions'][1]*100:.2f}%")
+    print(f"Test BLEU-3: {bleu_scores['precisions'][2]*100:.2f}%")
+    print(f"Test BLEU-4: {bleu_scores['bleu']*100:.2f}%")
+
+    results = {
+        "encoder": "vgg16-fc7-frozen",
+        "bleu1": bleu_scores["precisions"][0] * 100,
+        "bleu2": bleu_scores["precisions"][1] * 100,
+        "bleu3": bleu_scores["precisions"][2] * 100,
+        "bleu4": bleu_scores["bleu"] * 100,
+    }
+    with open(os.path.join(run_dir, "test_results.json"), "w") as f:
+        json.dump(results, f, indent=2)
+
+    # Generate sample captions with real images
+    print("\n=== Sample Captions ===")
+    indices = np.random.choice(len(test_ds), min(8, len(test_ds)), replace=False)
+    fig, axes = plt.subplots(2, 4, figsize=(16, 10))
+    axes = axes.flatten()
+
+    for i, idx in enumerate(indices):
+        sample = test_ds[idx]
+        with torch.no_grad():
+            gen_ids = greedy_decode(model, sample["features"].unsqueeze(0).to(device),
+                                    train_ds, max_len=args.max_len)
+        pred = train_ds.decode_caption(gen_ids[0].cpu().tolist())
+        ref = train_ds.decode_caption(sample["labels"].tolist())
+
+        # Load real image from Flickr
+        img = test_ds.get_image(idx)
+
+        axes[i].imshow(img)
+        axes[i].axis("off")
+        axes[i].set_title(f"Pred: {pred[:50]}\nRef: {ref[:50]}",
+                          fontsize=7, wrap=True)
+
+    plt.tight_layout()
+    plt.savefig(os.path.join(run_dir, "sample_captions.png"), dpi=150)
+    plt.close()
+
+    with open(os.path.join(run_dir, "sample_captions.txt"), "w") as f:
+        for i, idx in enumerate(indices):
+            sample = test_ds[idx]
+            with torch.no_grad():
+                gen_ids = greedy_decode(model, sample["features"].unsqueeze(0).to(device),
+                                        train_ds, max_len=args.max_len)
+            pred = train_ds.decode_caption(gen_ids[0].cpu().tolist())
+            ref = train_ds.decode_caption(sample["labels"].tolist())
+            f.write(f"[Sample {i+1}]\nPrediction: {pred}\nReference:   {ref}\n\n")
+
+    total_time = time.time() - train_start
+    print(f"\n=== Done! Results in {run_dir} ===")
+    print(f"Total time: {total_time/3600:.1f}h")
+    return results
+
+
+if __name__ == "__main__":
+    args = parse_args()
+    train(args)
