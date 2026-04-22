@@ -427,7 +427,7 @@ class VitConfigTest(unittest.TestCase):
         self.assertEqual(args.encoder_type, "vgg")
         self.assertFalse(args.freeze_vit)
         self.assertEqual(args.vit_tune_strategy, "na")
-        self.assertEqual(args.vit_unfreeze_last_n, 2)
+        self.assertEqual(args.vit_unfreeze_last_n, 0)
 
 
 if __name__ == "__main__":

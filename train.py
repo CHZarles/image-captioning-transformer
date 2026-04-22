@@ -559,6 +559,7 @@ def canonicalize_encoder_metadata(args):
     if args.encoder_type == "vgg":
         args.vit_tune_strategy = "na"
         args.freeze_vit = False
+        args.vit_unfreeze_last_n = 0
     return args
 
 
