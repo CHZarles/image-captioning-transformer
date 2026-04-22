@@ -1,6 +1,9 @@
 import unittest
 import types
+import json
+import tempfile
 from argparse import Namespace
+from pathlib import Path
 from unittest.mock import patch
 
 import torch
@@ -96,6 +99,7 @@ class DummyViT(torch.nn.Module):
     def __init__(self):
         super().__init__()
         self.config = types.SimpleNamespace(hidden_size=768)
+        self.proj = torch.nn.Linear(1, 1)
 
     def forward(self, pixel_values):
         batch = pixel_values.size(0)
@@ -105,6 +109,19 @@ class DummyViT(torch.nn.Module):
 
 
 class VitModelForwardTest(unittest.TestCase):
+    @patch("train.ViTModel.from_pretrained", return_value=DummyViT())
+    def test_vit_direct_constructor_keeps_backbone_trainable_by_default(self, _mock_vit):
+        model = CaptionTransformer(
+            vocab_size=32,
+            embed_dim=128,
+            nhead=4,
+            num_layers=2,
+            encoder_type="vit",
+            vit_model_name="google/vit-base-patch16-224-in21k",
+        )
+
+        self.assertTrue(all(p.requires_grad for p in model.vit_backbone.parameters()))
+
     @patch("train.ViTModel.from_pretrained", return_value=DummyViT())
     def test_vit_encoder_projects_patch_tokens_for_decoder(self, _mock_vit):
         model = CaptionTransformer(
@@ -148,12 +165,16 @@ class DummyBlock(torch.nn.Module):
         self.weight = torch.nn.Parameter(torch.ones(1))
 
 
+class DummyEncoder(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.layer = torch.nn.ModuleList([DummyBlock() for _ in range(6)])
+
+
 class DummyViTBackbone(torch.nn.Module):
     def __init__(self):
         super().__init__()
-        self.encoder = types.SimpleNamespace(
-            layer=torch.nn.ModuleList([DummyBlock() for _ in range(6)])
-        )
+        self.encoder = DummyEncoder()
         self.layernorm = torch.nn.LayerNorm(1)
 
 
@@ -161,11 +182,17 @@ class VitConfigTest(unittest.TestCase):
     def test_parse_args_accepts_vit_tune_strategy_flags(self):
         args = parse_args([
             "--encoder_type", "vit",
+            "--freeze_vit",
+            "--image_cache_dir", "data/flickr_images",
+            "--vit_model_name", "google/vit-base-patch16-224-in21k",
             "--vit_tune_strategy", "partial",
             "--vit_unfreeze_last_n", "3",
         ])
 
         self.assertEqual(args.encoder_type, "vit")
+        self.assertTrue(args.freeze_vit)
+        self.assertEqual(args.image_cache_dir, "data/flickr_images")
+        self.assertEqual(args.vit_model_name, "google/vit-base-patch16-224-in21k")
         self.assertEqual(args.vit_tune_strategy, "partial")
         self.assertEqual(args.vit_unfreeze_last_n, 3)
 
@@ -194,7 +221,7 @@ class VitConfigTest(unittest.TestCase):
         self.assertTrue(model.seen_pixel_values)
         self.assertEqual(generated.tolist(), [[1, 2]])
 
-    def test_restore_args_from_checkpoint_uses_vit_tune_strategy(self):
+    def test_restore_args_from_checkpoint_uses_vit_tune_strategy_and_config_fallback(self):
         args = Namespace(
             encoder_type="vgg",
             freeze_vit=False,
@@ -214,16 +241,37 @@ class VitConfigTest(unittest.TestCase):
             "bos_token_id": 1,
             "eos_token_id": 2,
             "encoder_type": "vit",
+            "freeze_vit": True,
             "vit_tune_strategy": "partial",
             "vit_unfreeze_last_n": 2,
             "vit_model_name": "google/vit-base-patch16-224-in21k",
         }
 
-        restore_args_from_checkpoint(args, checkpoint)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            checkpoint_path = Path(tmpdir) / "best_model.pt"
+            checkpoint_path.write_bytes(b"stub")
+            config_path = checkpoint_path.parent / "config.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "embed_dim": 128,
+                        "num_layers": 2,
+                        "num_heads": 4,
+                        "max_len": 48,
+                    }
+                )
+            )
+
+            restore_args_from_checkpoint(args, checkpoint, checkpoint_path=str(checkpoint_path))
 
         self.assertEqual(args.encoder_type, "vit")
+        self.assertTrue(args.freeze_vit)
         self.assertEqual(args.vit_tune_strategy, "partial")
         self.assertEqual(args.vit_unfreeze_last_n, 2)
+        self.assertEqual(args.embed_dim, 128)
+        self.assertEqual(args.num_layers, 2)
+        self.assertEqual(args.num_heads, 4)
+        self.assertEqual(args.max_len, 48)
 
 
 if __name__ == "__main__":

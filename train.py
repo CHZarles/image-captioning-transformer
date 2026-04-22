@@ -341,7 +341,7 @@ class CaptionTransformer(torch.nn.Module):
         encoder_type="vgg",
         vit_model_name="google/vit-base-patch16-224-in21k",
         freeze_vit=False,
-        vit_tune_strategy="frozen",
+        vit_tune_strategy=None,
         vit_unfreeze_last_n=3,
     ):
         super().__init__()
@@ -357,8 +357,11 @@ class CaptionTransformer(torch.nn.Module):
             self.feature_encoder = None
             self.vit_backbone = ViTModel.from_pretrained(vit_model_name)
             strategy = vit_tune_strategy
-            if freeze_vit and vit_tune_strategy == "full":
+            if strategy is None:
+                strategy = "frozen" if freeze_vit else "full"
+            elif freeze_vit and strategy == "full":
                 strategy = "frozen"
+            self.vit_tune_strategy = strategy
             apply_vit_tuning_strategy(self.vit_backbone, strategy, vit_unfreeze_last_n)
             self.visual_projection = torch.nn.Linear(
                 self.vit_backbone.config.hidden_size,
