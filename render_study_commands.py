@@ -4,7 +4,9 @@ from pathlib import Path
 
 
 PYTHON_BIN = "/home/charles/miniconda3/bin/python"
-DEFAULT_MANIFEST = "configs/study_manifest.json"
+REPO_ROOT = Path(__file__).resolve().parent
+DEFAULT_MANIFEST = REPO_ROOT / "configs" / "study_manifest.json"
+TRAIN_SCRIPT = REPO_ROOT / "train.py"
 
 
 def load_manifest(path, phase=None):
@@ -17,7 +19,7 @@ def load_manifest(path, phase=None):
 
 def render_command(run):
     parts = [
-        f"{PYTHON_BIN} train.py",
+        f"{PYTHON_BIN} {TRAIN_SCRIPT}",
         f"--output_name {run['run_name']}",
         f"--encoder_type {run['encoder_type']}",
         f"--decoder_size_tag {run['decoder_size_tag']}",
