@@ -24,6 +24,7 @@ from tqdm import tqdm
 import scipy.io as sio
 import requests
 from io import BytesIO
+from PIL import Image
 
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -50,7 +51,7 @@ class KarpathyFlickr8k(Dataset):
     """
 
     def __init__(self, split="train", karpathy_dir=KARPATHY_DIR, max_len=64,
-                 image_cache_dir=IMAGE_CACHE_DIR):
+                 image_cache_dir=IMAGE_CACHE_DIR, vocab_bundle=None):
         super().__init__()
         self.max_len = max_len
         self.image_cache_dir = image_cache_dir
@@ -71,14 +72,15 @@ class KarpathyFlickr8k(Dataset):
         # Load VGG features
         mat = sio.loadmat(os.path.join(karpathy_dir, "vgg_feats.mat"))
         self.features = mat["feats"].T  # (N, 4096)
-        # Map imgid -> feature index (images are stored in order)
-        self.idx_map = {img["imgid"]: i for i, img in enumerate(self.images)}
 
         # Tokenizer
-        self._build_vocab()
         self.pad_token_id = 0
         self.bos_token_id = 1
         self.eos_token_id = 2
+        if vocab_bundle is None:
+            self._build_vocab()
+        else:
+            self._set_vocab_bundle(vocab_bundle)
 
         # Image cache (thread-safe download)
         self._img_cache = {}
@@ -95,6 +97,24 @@ class KarpathyFlickr8k(Dataset):
         self.word2idx = {w: i for i, w in enumerate(vocab)}
         self.idx2word = {i: w for i, w in enumerate(vocab)}
         self.vocab_size = len(vocab)
+
+    def _set_vocab_bundle(self, vocab_bundle):
+        self.word2idx = vocab_bundle["word2idx"]
+        self.idx2word = vocab_bundle["idx2word"]
+        self.vocab_size = vocab_bundle["vocab_size"]
+        self.pad_token_id = vocab_bundle["pad_token_id"]
+        self.bos_token_id = vocab_bundle["bos_token_id"]
+        self.eos_token_id = vocab_bundle["eos_token_id"]
+
+    def get_vocab_bundle(self):
+        return {
+            "word2idx": self.word2idx,
+            "idx2word": self.idx2word,
+            "vocab_size": self.vocab_size,
+            "pad_token_id": self.pad_token_id,
+            "bos_token_id": self.bos_token_id,
+            "eos_token_id": self.eos_token_id,
+        }
 
     def encode_caption(self, tokens):
         """Convert tokens to ids with BOS/EOS."""
@@ -153,7 +173,7 @@ class KarpathyFlickr8k(Dataset):
 
     def __getitem__(self, idx):
         img = self.images[idx]
-        feat_idx = self.idx_map.get(img["imgid"], idx)
+        feat_idx = img["imgid"]
         feat = torch.tensor(self.features[feat_idx], dtype=torch.float32)
 
         # Use first caption (can be randomized in training)
@@ -358,12 +378,41 @@ def train(args):
             "Run: python train.py --download_data first"
         )
 
+    ckpt = None
+    ckpt_vocab_bundle = None
+    # Load checkpoint vocab FIRST if provided (so datasets use correct vocab)
+    if args.checkpoint:
+        ckpt = torch.load(args.checkpoint, map_location=device, weights_only=False)
+        args.vocab_size = ckpt["vocab_size"]
+        ckpt_vocab_bundle = {
+            "word2idx": ckpt["word2idx"],
+            "idx2word": ckpt["idx2word"],
+            "vocab_size": ckpt["vocab_size"],
+            "pad_token_id": ckpt["pad_token_id"],
+            "bos_token_id": ckpt["bos_token_id"],
+            "eos_token_id": ckpt["eos_token_id"],
+        }
+        print(f"Loaded vocab_size={args.vocab_size} from checkpoint")
+
     print(f"Device: {device}")
     print(f"Loading Karpathy Flickr8k dataset from {KARPATHY_DIR}")
 
-    train_ds = KarpathyFlickr8k(split="train", max_len=args.max_len)
-    val_ds = KarpathyFlickr8k(split="val", max_len=args.max_len)
-    test_ds = KarpathyFlickr8k(split="test", max_len=args.max_len)
+    train_ds = KarpathyFlickr8k(
+        split="train",
+        max_len=args.max_len,
+        vocab_bundle=ckpt_vocab_bundle,
+    )
+    shared_vocab_bundle = train_ds.get_vocab_bundle()
+    val_ds = KarpathyFlickr8k(
+        split="val",
+        max_len=args.max_len,
+        vocab_bundle=shared_vocab_bundle,
+    )
+    test_ds = KarpathyFlickr8k(
+        split="test",
+        max_len=args.max_len,
+        vocab_bundle=shared_vocab_bundle,
+    )
 
     print(f"  Train: {len(train_ds)} | Val: {len(val_ds)} | Test: {len(test_ds)}")
     print(f"  Vocab size: {train_ds.vocab_size}")
@@ -440,8 +489,8 @@ def train(args):
                                         max_len=args.max_len, bos=1, eos=2)
 
                 for i in range(gen.size(0)):
-                    pred = train_ds.decode_caption(gen[i].cpu().tolist())
-                    ref = train_ds.decode_caption(labels[i].tolist())
+                    pred = val_ds.decode_caption(gen[i].cpu().tolist())
+                    ref = val_ds.decode_caption(labels[i].tolist())
                     preds.append(pred)
                     refs.append(ref)
 
@@ -464,7 +513,16 @@ def train(args):
 
             if val_bleu > best_bleu:
                 best_bleu = val_bleu
-                torch.save(model.state_dict(), os.path.join(run_dir, "best_model.pt"))
+                checkpoint = {
+                    "model_state": model.state_dict(),
+                    "vocab_size": train_ds.vocab_size,
+                    "word2idx": train_ds.word2idx,
+                    "idx2word": train_ds.idx2word,
+                    "pad_token_id": train_ds.pad_token_id,
+                    "bos_token_id": train_ds.bos_token_id,
+                    "eos_token_id": train_ds.eos_token_id,
+                }
+                torch.save(checkpoint, os.path.join(run_dir, "best_model.pt"))
                 print(f"  -> Saved best model (BLEU={val_bleu:.2f})")
 
         # Save training curves
@@ -488,7 +546,7 @@ def train(args):
 
     # Load checkpoint
     if args.checkpoint:
-        model.load_state_dict(torch.load(args.checkpoint, map_location=device))
+        model.load_state_dict(ckpt["model_state"])
 
     # Test evaluation
     model.eval()
@@ -505,8 +563,8 @@ def train(args):
                                 max_len=args.max_len, bos=1, eos=2)
 
         for i in range(gen.size(0)):
-            pred = train_ds.decode_caption(gen[i].cpu().tolist())
-            ref = train_ds.decode_caption(labels[i].tolist())
+            pred = test_ds.decode_caption(gen[i].cpu().tolist())
+            ref = test_ds.decode_caption(labels[i].tolist())
             preds.append(pred)
             refs.append(ref)
             all_gen_ids.append(gen[i].cpu().tolist())
@@ -539,8 +597,8 @@ def train(args):
         with torch.no_grad():
             gen_ids = greedy_decode(model, sample["features"].unsqueeze(0).to(device),
                                     train_ds, max_len=args.max_len)
-        pred = train_ds.decode_caption(gen_ids[0].cpu().tolist())
-        ref = train_ds.decode_caption(sample["labels"].tolist())
+        pred = test_ds.decode_caption(gen_ids[0].cpu().tolist())
+        ref = test_ds.decode_caption(sample["labels"].tolist())
 
         # Load real image from Flickr
         img = test_ds.get_image(idx)
@@ -560,8 +618,8 @@ def train(args):
             with torch.no_grad():
                 gen_ids = greedy_decode(model, sample["features"].unsqueeze(0).to(device),
                                         train_ds, max_len=args.max_len)
-            pred = train_ds.decode_caption(gen_ids[0].cpu().tolist())
-            ref = train_ds.decode_caption(sample["labels"].tolist())
+            pred = test_ds.decode_caption(gen_ids[0].cpu().tolist())
+            ref = test_ds.decode_caption(sample["labels"].tolist())
             f.write(f"[Sample {i+1}]\nPrediction: {pred}\nReference:   {ref}\n\n")
 
     total_time = time.time() - train_start
