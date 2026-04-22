@@ -287,6 +287,38 @@ class FeatureEncoder(torch.nn.Module):
         return x.unsqueeze(1)
 
 
+def apply_vit_tuning_strategy(vit_backbone, strategy="frozen", unfreeze_last_n=3):
+    blocks = list(getattr(getattr(vit_backbone, "encoder", None), "layer", []))
+
+    for param in vit_backbone.parameters():
+        param.requires_grad = False
+    for block in blocks:
+        for param in block.parameters():
+            param.requires_grad = False
+
+    if strategy == "frozen":
+        return
+
+    if strategy == "full":
+        for param in vit_backbone.parameters():
+            param.requires_grad = True
+        return
+
+    if strategy != "partial":
+        raise ValueError(f"Unsupported vit_tune_strategy: {strategy}")
+
+    if unfreeze_last_n > 0:
+        for block in blocks[-unfreeze_last_n:]:
+            for param in block.parameters():
+                param.requires_grad = True
+
+    for attr_name in ("layernorm", "post_layernorm"):
+        module = getattr(vit_backbone, attr_name, None)
+        if module is not None:
+            for param in module.parameters():
+                param.requires_grad = True
+
+
 class CaptionTransformer(torch.nn.Module):
     """Feature encoder + Transformer decoder for image captioning.
 
@@ -309,10 +341,14 @@ class CaptionTransformer(torch.nn.Module):
         encoder_type="vgg",
         vit_model_name="google/vit-base-patch16-224-in21k",
         freeze_vit=False,
+        vit_tune_strategy="frozen",
+        vit_unfreeze_last_n=3,
     ):
         super().__init__()
         self.encoder_type = encoder_type
         self.embed_dim = embed_dim
+        self.vit_tune_strategy = vit_tune_strategy
+        self.vit_unfreeze_last_n = vit_unfreeze_last_n
         if encoder_type == "vgg":
             self.feature_encoder = FeatureEncoder(feat_dim, embed_dim)
             self.vit_backbone = None
@@ -320,9 +356,10 @@ class CaptionTransformer(torch.nn.Module):
         elif encoder_type == "vit":
             self.feature_encoder = None
             self.vit_backbone = ViTModel.from_pretrained(vit_model_name)
-            if freeze_vit:
-                for param in self.vit_backbone.parameters():
-                    param.requires_grad = False
+            strategy = vit_tune_strategy
+            if freeze_vit and vit_tune_strategy == "full":
+                strategy = "frozen"
+            apply_vit_tuning_strategy(self.vit_backbone, strategy, vit_unfreeze_last_n)
             self.visual_projection = torch.nn.Linear(
                 self.vit_backbone.config.hidden_size,
                 embed_dim,
@@ -484,12 +521,26 @@ def parse_args(argv=None):
     parser.add_argument("--encoder_type", choices=["vgg", "vit"], default="vgg")
     parser.add_argument("--freeze_vit", action="store_true")
     parser.add_argument(
+        "--vit_tune_strategy",
+        choices=["frozen", "partial", "full"],
+        default=None,
+    )
+    parser.add_argument("--vit_unfreeze_last_n", type=int, default=3)
+    parser.add_argument(
         "--vit_model_name",
         type=str,
         default="google/vit-base-patch16-224-in21k",
     )
     parser.add_argument("--image_cache_dir", type=str, default=IMAGE_CACHE_DIR)
     return parser.parse_args(argv)
+
+
+def resolve_vit_tune_strategy(args):
+    if args.vit_tune_strategy is not None:
+        return args.vit_tune_strategy
+    if getattr(args, "freeze_vit", False):
+        return "frozen"
+    return "full" if args.encoder_type == "vit" else "na"
 
 
 def restore_args_from_checkpoint(args, ckpt, checkpoint_path=None):
@@ -504,6 +555,8 @@ def restore_args_from_checkpoint(args, ckpt, checkpoint_path=None):
         "encoder_type",
         "freeze_vit",
         "vit_model_name",
+        "vit_tune_strategy",
+        "vit_unfreeze_last_n",
         "embed_dim",
         "num_layers",
         "num_heads",
@@ -542,6 +595,8 @@ def train(args):
             "eos_token_id": ckpt["eos_token_id"],
         }
         print(f"Loaded vocab_size={args.vocab_size} from checkpoint")
+
+    args.vit_tune_strategy = resolve_vit_tune_strategy(args)
 
     run_name = (
         args.output_name
@@ -603,6 +658,8 @@ def train(args):
         encoder_type=args.encoder_type,
         vit_model_name=args.vit_model_name,
         freeze_vit=args.freeze_vit,
+        vit_tune_strategy=args.vit_tune_strategy,
+        vit_unfreeze_last_n=args.vit_unfreeze_last_n,
     ).to(device)
 
     total_params = sum(p.numel() for p in model.parameters())
@@ -712,6 +769,8 @@ def train(args):
                     "model_state": model.state_dict(),
                     "encoder_type": args.encoder_type,
                     "freeze_vit": args.freeze_vit,
+                    "vit_tune_strategy": args.vit_tune_strategy,
+                    "vit_unfreeze_last_n": args.vit_unfreeze_last_n,
                     "vit_model_name": args.vit_model_name,
                     "embed_dim": args.embed_dim,
                     "num_layers": args.num_layers,
