@@ -1,0 +1,38 @@
+{
+  "runs": [
+    {
+      "phase": "phase1",
+      "run_name": "study_vgg_na_small_s1",
+      "encoder_type": "vgg",
+      "vit_tune_strategy": "na",
+      "vit_unfreeze_last_n": 0,
+      "decoder_size_tag": "small",
+      "embed_dim": 128,
+      "num_layers": 2,
+      "num_heads": 4,
+      "epochs": 15,
+      "batch_size": 64,
+      "seed": 1,
+      "lr_decoder": 0.001,
+      "lr_backbone": 0.001,
+      "image_cache_dir": "data/Flicker8k_Dataset"
+    },
+    {
+      "phase": "phase1",
+      "run_name": "study_vit_frozen_small_s1",
+      "encoder_type": "vit",
+      "vit_tune_strategy": "frozen",
+      "vit_unfreeze_last_n": 3,
+      "decoder_size_tag": "small",
+      "embed_dim": 128,
+      "num_layers": 2,
+      "num_heads": 4,
+      "epochs": 15,
+      "batch_size": 16,
+      "seed": 1,
+      "lr_decoder": 0.001,
+      "lr_backbone": 0.00001,
+      "image_cache_dir": "data/Flicker8k_Dataset"
+    }
+  ]
+}
