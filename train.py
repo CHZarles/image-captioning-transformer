@@ -13,6 +13,7 @@ This design works without downloading large image files or Vision models.
 import os
 import json
 import time
+import random
 import argparse
 import numpy as np
 import torch
@@ -521,16 +522,84 @@ def non_negative_int(value):
         raise argparse.ArgumentTypeError("must be >= 0")
     return parsed
 
+
+def set_random_seed(seed):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def count_parameters(model):
+    total_params = sum(param.numel() for param in model.parameters())
+    trainable_params = sum(param.numel() for param in model.parameters() if param.requires_grad)
+    return total_params, trainable_params
+
+
+def build_optimizer(model, args):
+    decoder_params = []
+    backbone_params = []
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if name.startswith("vit_backbone."):
+            backbone_params.append(param)
+        else:
+            decoder_params.append(param)
+
+    param_groups = [
+        {"params": decoder_params, "lr": args.lr_decoder},
+        {"params": backbone_params, "lr": args.lr_backbone},
+    ]
+    return torch.optim.AdamW(param_groups, weight_decay=0.01)
+
+
+def build_run_metadata(
+    args,
+    total_params,
+    trainable_params,
+    epoch_times,
+    total_train_time,
+    peak_gpu_memory_mb,
+):
+    mean_epoch_time_sec = sum(epoch_times) / len(epoch_times) if epoch_times else 0.0
+    run_name = getattr(args, "run_name", None) or args.output_name
+    return {
+        "run_name": run_name,
+        "encoder_type": args.encoder_type,
+        "vit_tune_strategy": args.vit_tune_strategy,
+        "vit_unfreeze_last_n": args.vit_unfreeze_last_n,
+        "decoder_size_tag": args.decoder_size_tag,
+        "seed": args.seed,
+        "lr_decoder": args.lr_decoder,
+        "lr_backbone": args.lr_backbone,
+        "total_params": total_params,
+        "trainable_params": trainable_params,
+        "epoch_times_sec": epoch_times,
+        "mean_epoch_time_sec": mean_epoch_time_sec,
+        "total_train_time_sec": total_train_time,
+        "peak_gpu_memory_mb": peak_gpu_memory_mb,
+    }
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--lr_decoder", type=float, default=1e-3)
+    parser.add_argument("--lr_backbone", type=float, default=1e-5)
+    parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--embed_dim", type=int, default=256)
     parser.add_argument("--num_layers", type=int, default=4)
     parser.add_argument("--num_heads", type=int, default=8)
     parser.add_argument("--max_len", type=int, default=64)
     parser.add_argument("--output_name", type=str, default=None)
+    parser.add_argument(
+        "--decoder_size_tag",
+        choices=["small", "large", "custom"],
+        default="custom",
+    )
     parser.add_argument("--eval_only", action="store_true")
     parser.add_argument("--checkpoint", type=str, default=None)
     parser.add_argument("--encoder_type", choices=["vgg", "vit"], default="vgg")
@@ -595,7 +664,12 @@ def restore_args_from_checkpoint(args, ckpt, checkpoint_path=None):
 
 
 def train(args):
+    set_random_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if args.lr_decoder is None:
+        args.lr_decoder = args.lr
+    if args.lr_backbone is None:
+        args.lr_backbone = args.lr
 
     # Check Karpathy dataset
     if not os.path.exists(KARPATHY_DIR):
@@ -627,6 +701,7 @@ def train(args):
         args.output_name
         or f"{args.encoder_type}_transformer_e{args.epochs}_bs{args.batch_size}_lr{args.lr}"
     )
+    args.run_name = run_name
     run_dir = os.path.join(OUTPUT_DIR, run_name)
     os.makedirs(run_dir, exist_ok=True)
 
@@ -687,18 +762,19 @@ def train(args):
         vit_unfreeze_last_n=args.vit_unfreeze_last_n,
     ).to(device)
 
-    total_params = sum(p.numel() for p in model.parameters())
-    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print(f"  Total params: {total_params:,} | Trainable: {trainable:,}")
+    total_params, trainable_params = count_parameters(model)
+    print(f"  Total params: {total_params:,} | Trainable: {trainable_params:,}")
 
-    trainable_params = [p for p in model.parameters() if p.requires_grad]
-    optimizer = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=0.01)
+    optimizer = build_optimizer(model, args)
     total_steps = len(train_loader) * args.epochs
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=total_steps)
     cross_entropy = torch.nn.CrossEntropyLoss(ignore_index=-100)
 
     train_start = time.time()
     best_bleu = 0
+    epoch_times = []
+    if torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats(device)
 
     if not args.eval_only:
         train_losses = []
@@ -776,6 +852,7 @@ def train(args):
             val_bleu_scores.append(val_bleu)
 
             epoch_time = time.time() - epoch_start
+            epoch_times.append(epoch_time)
             elapsed = time.time() - train_start
 
             print(f"\nEpoch {epoch}/{args.epochs} | "
@@ -883,6 +960,11 @@ def train(args):
             if args.encoder_type == "vgg"
             else f"{args.vit_model_name}-patch-tokens"
         ),
+        "run_name": args.run_name,
+        "encoder_type": args.encoder_type,
+        "vit_tune_strategy": args.vit_tune_strategy,
+        "decoder_size_tag": args.decoder_size_tag,
+        "seed": args.seed,
         "bleu1": bleu_scores["precisions"][0] * 100,
         "bleu2": bleu_scores["precisions"][1] * 100,
         "bleu3": bleu_scores["precisions"][2] * 100,
@@ -951,7 +1033,22 @@ def train(args):
             ref = test_ds.decode_caption(sample["labels"].tolist())
             f.write(f"[Sample {i+1}]\nPrediction: {pred}\nReference:   {ref}\n\n")
 
+    peak_gpu_memory_mb = 0.0
+    if torch.cuda.is_available():
+        peak_gpu_memory_mb = torch.cuda.max_memory_allocated(device) / (1024 ** 2)
+
     total_time = time.time() - train_start
+    run_metadata = build_run_metadata(
+        args,
+        total_params=total_params,
+        trainable_params=trainable_params,
+        epoch_times=epoch_times,
+        total_train_time=total_time,
+        peak_gpu_memory_mb=peak_gpu_memory_mb,
+    )
+    with open(os.path.join(run_dir, "run_metadata.json"), "w") as f:
+        json.dump(run_metadata, f, indent=2)
+
     print(f"\n=== Done! Results in {run_dir} ===")
     print(f"Total time: {total_time/3600:.1f}h")
     return results
