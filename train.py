@@ -26,6 +26,7 @@ import scipy.io as sio
 import requests
 from io import BytesIO
 from PIL import Image
+from transformers import ViTModel
 
 from vit_image_cache import ensure_local_image
 
@@ -296,11 +297,38 @@ class CaptionTransformer(torch.nn.Module):
       4. LM head (embed_dim -> vocab_size)
     """
 
-    def __init__(self, vocab_size, embed_dim=256, nhead=8, num_layers=4,
-                 dim_feedforward=1024, dropout=0.1, feat_dim=4096):
+    def __init__(
+        self,
+        vocab_size,
+        embed_dim=256,
+        nhead=8,
+        num_layers=4,
+        dim_feedforward=1024,
+        dropout=0.1,
+        feat_dim=4096,
+        encoder_type="vgg",
+        vit_model_name="google/vit-base-patch16-224-in21k",
+        freeze_vit=False,
+    ):
         super().__init__()
+        self.encoder_type = encoder_type
         self.embed_dim = embed_dim
-        self.feature_encoder = FeatureEncoder(feat_dim, embed_dim)
+        if encoder_type == "vgg":
+            self.feature_encoder = FeatureEncoder(feat_dim, embed_dim)
+            self.vit_backbone = None
+            self.visual_projection = None
+        elif encoder_type == "vit":
+            self.feature_encoder = None
+            self.vit_backbone = ViTModel.from_pretrained(vit_model_name)
+            if freeze_vit:
+                for param in self.vit_backbone.parameters():
+                    param.requires_grad = False
+            self.visual_projection = torch.nn.Linear(
+                self.vit_backbone.config.hidden_size,
+                embed_dim,
+            )
+        else:
+            raise ValueError(f"Unsupported encoder_type: {encoder_type}")
 
         # Decoder embeddings
         self.token_embedding = torch.nn.Embedding(vocab_size, embed_dim, padding_idx=0)
@@ -323,13 +351,33 @@ class CaptionTransformer(torch.nn.Module):
         self._init_weights()
 
     def _init_weights(self):
-        for p in self.parameters():
+        torch.nn.init.normal_(self.token_embedding.weight, mean=0.0, std=0.02)
+        torch.nn.init.normal_(self.pos_embedding, mean=0.0, std=0.02)
+        if self.feature_encoder is not None:
+            for p in self.feature_encoder.parameters():
+                if p.dim() > 1:
+                    torch.nn.init.xavier_uniform_(p)
+        if self.visual_projection is not None:
+            torch.nn.init.xavier_uniform_(self.visual_projection.weight)
+            if self.visual_projection.bias is not None:
+                torch.nn.init.zeros_(self.visual_projection.bias)
+        for p in self.decoder.parameters():
             if p.dim() > 1:
                 torch.nn.init.xavier_uniform_(p)
+        if self.lm_head.bias is not None:
+            torch.nn.init.zeros_(self.lm_head.bias)
 
-    def forward(self, features, decoder_input_ids):
+    def encode_visual_inputs(self, features=None, pixel_values=None):
+        if self.encoder_type == "vgg":
+            return self.feature_encoder(features)
+
+        outputs = self.vit_backbone(pixel_values=pixel_values)
+        patch_tokens = outputs.last_hidden_state[:, 1:, :]
+        return self.visual_projection(patch_tokens)
+
+    def forward(self, features=None, decoder_input_ids=None, pixel_values=None):
         # Encode image features
-        memory = self.feature_encoder(features)  # (B, 1, embed_dim)
+        memory = self.encode_visual_inputs(features=features, pixel_values=pixel_values)
 
         # Embed tokens + add positional encoding
         B, T = decoder_input_ids.shape
