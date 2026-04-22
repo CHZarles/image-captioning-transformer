@@ -223,7 +223,7 @@ class KarpathyFlickr8k(Dataset):
 
         cache_path = ensure_local_image(img_info, self.image_cache_dir)
         if cache_path is None:
-            raise RuntimeError(f"Could not cache image: {img_info['filename']}")
+            return Image.new("RGB", (224, 224), color=(128, 128, 128))
         return Image.open(cache_path).convert("RGB")
 
     def __getitem__(self, idx):

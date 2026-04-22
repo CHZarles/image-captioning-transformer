@@ -48,6 +48,40 @@ class VitDatasetPipelineTest(unittest.TestCase):
         self.assertEqual(tuple(output["pixel_values"].shape), (2, 3, 224, 224))
         self.assertEqual(tuple(output["decoder_input_ids"].shape), (2, 3))
 
+    @patch("train.ensure_local_image", return_value=None)
+    def test_vit_dataset_falls_back_to_placeholder_when_cache_misses(self, _mock_cache):
+        metadata = {
+            "images": [
+                {
+                    "imgid": 0,
+                    "split": "test",
+                    "filename": "missing_photo.jpg",
+                    "sentences": [{"tokens": ["a", "cat"]}],
+                }
+            ]
+        }
+        seen = {}
+
+        def fake_transform(image):
+            seen["size"] = image.size
+            seen["mode"] = image.mode
+            return torch.ones(3, 224, 224)
+
+        ds = KarpathyFlickr8k(
+            split="test",
+            max_len=8,
+            encoder_type="vit",
+            metadata_override=metadata,
+            image_transform=fake_transform,
+            image_cache_dir="data/nonexistent-cache-for-test",
+        )
+
+        sample = ds[0]
+        self.assertIn("pixel_values", sample)
+        self.assertEqual(tuple(sample["pixel_values"].shape), (3, 224, 224))
+        self.assertEqual(seen["size"], (224, 224))
+        self.assertEqual(seen["mode"], "RGB")
+
 
 class DummyViT(torch.nn.Module):
     def __init__(self):
