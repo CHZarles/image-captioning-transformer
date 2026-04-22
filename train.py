@@ -395,17 +395,33 @@ class CaptionTransformer(torch.nn.Module):
 
 
 @torch.no_grad()
-def greedy_decode(model, features, tokenizer, max_len=64, bos=1, eos=2):
+def greedy_decode(
+    model,
+    features=None,
+    tokenizer=None,
+    max_len=64,
+    bos=1,
+    eos=2,
+    pixel_values=None,
+):
     """Greedy decoding: generate caption given image features."""
     model.eval()
-    device = features.device
-    B = features.size(0)
+    if features is None and pixel_values is None:
+        raise ValueError("greedy_decode requires features or pixel_values")
+
+    visual_inputs = features if features is not None else pixel_values
+    device = visual_inputs.device
+    B = visual_inputs.size(0)
 
     # Start with BOS token
     generated = torch.full((B, 1), bos, dtype=torch.long, device=device)
 
     for _ in range(max_len - 1):
-        logits = model(features, generated)            # (B, T, V)
+        logits = model(
+            features=features,
+            decoder_input_ids=generated,
+            pixel_values=pixel_values,
+        )                                              # (B, T, V)
         next_token_logits = logits[:, -1, :]           # (B, V)
         next_token = next_token_logits.argmax(dim=-1)  # (B,)
         next_token = next_token.unsqueeze(-1)          # (B, 1)
@@ -453,7 +469,7 @@ def compute_bleu(predictions, references):
 # Training
 # ---------------------------------------------------------------------------
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch_size", type=int, default=64)
@@ -465,21 +481,19 @@ def parse_args():
     parser.add_argument("--output_name", type=str, default=None)
     parser.add_argument("--eval_only", action="store_true")
     parser.add_argument("--checkpoint", type=str, default=None)
-    return parser.parse_args()
+    parser.add_argument("--encoder_type", choices=["vgg", "vit"], default="vgg")
+    parser.add_argument("--freeze_vit", action="store_true")
+    parser.add_argument(
+        "--vit_model_name",
+        type=str,
+        default="google/vit-base-patch16-224-in21k",
+    )
+    parser.add_argument("--image_cache_dir", type=str, default=IMAGE_CACHE_DIR)
+    return parser.parse_args(argv)
 
 
 def train(args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    run_name = args.output_name or f"vgg_transformer_e{args.epochs}_bs{args.batch_size}_lr{args.lr}"
-    run_dir = os.path.join(OUTPUT_DIR, run_name)
-    os.makedirs(run_dir, exist_ok=True)
-
-    # Save config
-    config = vars(args)
-    config["device"] = str(device)
-    config["run_dir"] = run_dir
-    with open(os.path.join(run_dir, "config.json"), "w") as f:
-        json.dump(config, f, indent=2)
 
     # Check Karpathy dataset
     if not os.path.exists(KARPATHY_DIR):
@@ -493,6 +507,9 @@ def train(args):
     # Load checkpoint vocab FIRST if provided (so datasets use correct vocab)
     if args.checkpoint:
         ckpt = torch.load(args.checkpoint, map_location=device, weights_only=False)
+        args.encoder_type = ckpt.get("encoder_type", args.encoder_type)
+        args.freeze_vit = ckpt.get("freeze_vit", args.freeze_vit)
+        args.vit_model_name = ckpt.get("vit_model_name", args.vit_model_name)
         args.vocab_size = ckpt["vocab_size"]
         ckpt_vocab_bundle = {
             "word2idx": ckpt["word2idx"],
@@ -504,6 +521,20 @@ def train(args):
         }
         print(f"Loaded vocab_size={args.vocab_size} from checkpoint")
 
+    run_name = (
+        args.output_name
+        or f"{args.encoder_type}_transformer_e{args.epochs}_bs{args.batch_size}_lr{args.lr}"
+    )
+    run_dir = os.path.join(OUTPUT_DIR, run_name)
+    os.makedirs(run_dir, exist_ok=True)
+
+    # Save config after checkpoint metadata is resolved.
+    config = vars(args).copy()
+    config["device"] = str(device)
+    config["run_dir"] = run_dir
+    with open(os.path.join(run_dir, "config.json"), "w") as f:
+        json.dump(config, f, indent=2)
+
     print(f"Device: {device}")
     print(f"Loading Karpathy Flickr8k dataset from {KARPATHY_DIR}")
 
@@ -511,17 +542,23 @@ def train(args):
         split="train",
         max_len=args.max_len,
         vocab_bundle=ckpt_vocab_bundle,
+        encoder_type=args.encoder_type,
+        image_cache_dir=args.image_cache_dir,
     )
     shared_vocab_bundle = train_ds.get_vocab_bundle()
     val_ds = KarpathyFlickr8k(
         split="val",
         max_len=args.max_len,
         vocab_bundle=shared_vocab_bundle,
+        encoder_type=args.encoder_type,
+        image_cache_dir=args.image_cache_dir,
     )
     test_ds = KarpathyFlickr8k(
         split="test",
         max_len=args.max_len,
         vocab_bundle=shared_vocab_bundle,
+        encoder_type=args.encoder_type,
+        image_cache_dir=args.image_cache_dir,
     )
 
     print(f"  Train: {len(train_ds)} | Val: {len(val_ds)} | Test: {len(test_ds)}")
@@ -541,13 +578,17 @@ def train(args):
         nhead=args.num_heads,
         num_layers=args.num_layers,
         feat_dim=4096,  # VGG fc7 features
+        encoder_type=args.encoder_type,
+        vit_model_name=args.vit_model_name,
+        freeze_vit=args.freeze_vit,
     ).to(device)
 
     total_params = sum(p.numel() for p in model.parameters())
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"  Total params: {total_params:,} | Trainable: {trainable:,}")
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=0.01)
     total_steps = len(train_loader) * args.epochs
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=total_steps)
     cross_entropy = torch.nn.CrossEntropyLoss(ignore_index=-100)
@@ -567,11 +608,18 @@ def train(args):
 
             pbar = tqdm(train_loader, desc=f"Epoch {epoch}/{args.epochs}")
             for batch in pbar:
-                features = batch["features"].to(device)
                 decoder_input = batch["decoder_input_ids"].to(device)
                 labels = batch["labels"].to(device)
-
-                logits = model(features, decoder_input)  # (B, T, V)
+                if args.encoder_type == "vgg":
+                    logits = model(
+                        features=batch["features"].to(device),
+                        decoder_input_ids=decoder_input,
+                    )
+                else:
+                    logits = model(
+                        pixel_values=batch["pixel_values"].to(device),
+                        decoder_input_ids=decoder_input,
+                    )
                 loss = cross_entropy(logits.reshape(-1, logits.size(-1)), labels.reshape(-1))
 
                 optimizer.zero_grad()
@@ -591,12 +639,27 @@ def train(args):
             preds = []
             refs = []
             for batch in tqdm(val_loader, desc="Evaluating"):
-                features = batch["features"].to(device)
                 labels = batch["labels"]  # (B, T+1)
 
                 with torch.no_grad():
-                    gen = greedy_decode(model, features, train_ds,
-                                        max_len=args.max_len, bos=1, eos=2)
+                    if args.encoder_type == "vgg":
+                        gen = greedy_decode(
+                            model,
+                            features=batch["features"].to(device),
+                            tokenizer=train_ds,
+                            max_len=args.max_len,
+                            bos=1,
+                            eos=2,
+                        )
+                    else:
+                        gen = greedy_decode(
+                            model,
+                            tokenizer=train_ds,
+                            max_len=args.max_len,
+                            bos=1,
+                            eos=2,
+                            pixel_values=batch["pixel_values"].to(device),
+                        )
 
                 for i in range(gen.size(0)):
                     pred = val_ds.decode_caption(gen[i].cpu().tolist())
@@ -625,6 +688,9 @@ def train(args):
                 best_bleu = val_bleu
                 checkpoint = {
                     "model_state": model.state_dict(),
+                    "encoder_type": args.encoder_type,
+                    "freeze_vit": args.freeze_vit,
+                    "vit_model_name": args.vit_model_name,
                     "vocab_size": train_ds.vocab_size,
                     "word2idx": train_ds.word2idx,
                     "idx2word": train_ds.idx2word,
@@ -665,12 +731,27 @@ def train(args):
     all_gen_ids = []
 
     for batch in tqdm(test_loader, desc="Test Evaluation"):
-        features = batch["features"].to(device)
         labels = batch["labels"]
 
         with torch.no_grad():
-            gen = greedy_decode(model, features, train_ds,
-                                max_len=args.max_len, bos=1, eos=2)
+            if args.encoder_type == "vgg":
+                gen = greedy_decode(
+                    model,
+                    features=batch["features"].to(device),
+                    tokenizer=train_ds,
+                    max_len=args.max_len,
+                    bos=1,
+                    eos=2,
+                )
+            else:
+                gen = greedy_decode(
+                    model,
+                    tokenizer=train_ds,
+                    max_len=args.max_len,
+                    bos=1,
+                    eos=2,
+                    pixel_values=batch["pixel_values"].to(device),
+                )
 
         for i in range(gen.size(0)):
             pred = test_ds.decode_caption(gen[i].cpu().tolist())
@@ -687,7 +768,11 @@ def train(args):
     print(f"Test BLEU-4: {bleu_scores['bleu']*100:.2f}%")
 
     results = {
-        "encoder": "vgg16-fc7-frozen",
+        "encoder": (
+            "vgg16-fc7-frozen"
+            if args.encoder_type == "vgg"
+            else f"{args.vit_model_name}-patch-tokens"
+        ),
         "bleu1": bleu_scores["precisions"][0] * 100,
         "bleu2": bleu_scores["precisions"][1] * 100,
         "bleu3": bleu_scores["precisions"][2] * 100,
@@ -705,8 +790,20 @@ def train(args):
     for i, idx in enumerate(indices):
         sample = test_ds[idx]
         with torch.no_grad():
-            gen_ids = greedy_decode(model, sample["features"].unsqueeze(0).to(device),
-                                    train_ds, max_len=args.max_len)
+            if args.encoder_type == "vgg":
+                gen_ids = greedy_decode(
+                    model,
+                    features=sample["features"].unsqueeze(0).to(device),
+                    tokenizer=train_ds,
+                    max_len=args.max_len,
+                )
+            else:
+                gen_ids = greedy_decode(
+                    model,
+                    tokenizer=train_ds,
+                    max_len=args.max_len,
+                    pixel_values=sample["pixel_values"].unsqueeze(0).to(device),
+                )
         pred = test_ds.decode_caption(gen_ids[0].cpu().tolist())
         ref = test_ds.decode_caption(sample["labels"].tolist())
 
@@ -726,8 +823,20 @@ def train(args):
         for i, idx in enumerate(indices):
             sample = test_ds[idx]
             with torch.no_grad():
-                gen_ids = greedy_decode(model, sample["features"].unsqueeze(0).to(device),
-                                        train_ds, max_len=args.max_len)
+                if args.encoder_type == "vgg":
+                    gen_ids = greedy_decode(
+                        model,
+                        features=sample["features"].unsqueeze(0).to(device),
+                        tokenizer=train_ds,
+                        max_len=args.max_len,
+                    )
+                else:
+                    gen_ids = greedy_decode(
+                        model,
+                        tokenizer=train_ds,
+                        max_len=args.max_len,
+                        pixel_values=sample["pixel_values"].unsqueeze(0).to(device),
+                    )
             pred = test_ds.decode_caption(gen_ids[0].cpu().tolist())
             ref = test_ds.decode_caption(sample["labels"].tolist())
             f.write(f"[Sample {i+1}]\nPrediction: {pred}\nReference:   {ref}\n\n")

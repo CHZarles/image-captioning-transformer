@@ -1,9 +1,9 @@
-# Image Captioning: VGG Features + Transformer Decoder
+# Image Captioning: VGG Features or ViT Patch Tokens + Transformer Decoder
 
 ## Project Overview
 
 This project implements an image captioning model using:
-- **Encoder**: Pre-extracted VGG-16 fc7 features (4096-dim) from Karpathy Flickr8k dataset
+- **Encoder**: Pre-extracted VGG-16 fc7 features or ViT patch tokens from Flickr8k images
 - **Decoder**: Transformer decoder with configurable embedding dimension and layers
 - **Task**: Generate natural language captions for images
 
@@ -21,6 +21,19 @@ This project implements an image captioning model using:
 # Small model (fast, ~3 min/epoch on RTX 4060)
 python train.py --output_name small --epochs 15 --batch_size 64 --embed_dim 128 --num_layers 2 --num_heads 4 --lr 1e-3
 
+# ViT small (slower, downloads/caches Flickr images into data/flickr_images/)
+python train.py \
+  --encoder_type vit \
+  --freeze_vit \
+  --image_cache_dir data/flickr_images \
+  --output_name vit_small \
+  --epochs 15 \
+  --batch_size 16 \
+  --embed_dim 128 \
+  --num_layers 2 \
+  --num_heads 4 \
+  --lr 1e-3
+
 # Large model (slower, ~6 min/epoch)
 python train.py --output_name large --epochs 15 --batch_size 64 --embed_dim 256 --num_layers 4 --num_heads 8 --lr 1e-3
 ```
@@ -33,6 +46,9 @@ python compare.py
 ### Evaluate existing checkpoint
 ```bash
 python train.py --eval_only --checkpoint outputs/small/best_model.pt --output_name small
+
+# ViT checkpoints can be evaluated the same way; encoder metadata is restored
+python train.py --eval_only --checkpoint outputs/vit_small/best_model.pt --output_name vit_small_eval
 ```
 
 ## Hardware Requirements
@@ -125,7 +141,7 @@ python train.py \
 
 ## Notes
 
-- The project uses pre-extracted VGG features due to network restrictions
-- VisionEncoderDecoderModel (ViT/ResNet encoders) requires image URLs not accessible in this environment
-- The VGG features approach is a valid transfer learning strategy (frozen features + fine-tuned decoder)
-- With access to raw images, this architecture can be extended to use VisionEncoderDecoderModel with ViT or ResNet encoders
+- `--encoder_type vgg` uses `vgg_feats.mat` and keeps the original fast baseline path.
+- `--encoder_type vit` downloads Flickr images on demand and caches them under `--image_cache_dir`.
+- `--freeze_vit` keeps the pretrained ViT backbone frozen and only trains the patch projection plus decoder.
+- ViT runs are slower and use more GPU memory than the VGG baseline because they operate on raw pixels.

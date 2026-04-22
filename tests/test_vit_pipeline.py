@@ -5,7 +5,7 @@ from unittest.mock import patch
 import torch
 from PIL import Image
 
-from train import CaptionTransformer, KarpathyFlickr8k, collate_fn
+from train import CaptionTransformer, KarpathyFlickr8k, collate_fn, greedy_decode, parse_args
 
 
 class VitDatasetPipelineTest(unittest.TestCase):
@@ -81,6 +81,53 @@ class VitModelForwardTest(unittest.TestCase):
 
         self.assertEqual(tuple(memory.shape), (2, 196, 128))
         self.assertEqual(tuple(logits.shape), (2, 5, 32))
+
+
+class DummyGreedyVitModel(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.seen_pixel_values = False
+
+    def eval(self):
+        return self
+
+    def forward(self, features=None, decoder_input_ids=None, pixel_values=None):
+        self.seen_pixel_values = pixel_values is not None
+        batch, steps = decoder_input_ids.shape
+        logits = torch.full((batch, steps, 6), -1e9)
+        logits[:, -1, 2] = 0.0
+        return logits
+
+
+class VitConfigTest(unittest.TestCase):
+    def test_parse_args_accepts_vit_flags(self):
+        args = parse_args([
+            "--encoder_type", "vit",
+            "--freeze_vit",
+            "--image_cache_dir", "data/flickr_images",
+            "--vit_model_name", "google/vit-base-patch16-224-in21k",
+        ])
+
+        self.assertEqual(args.encoder_type, "vit")
+        self.assertTrue(args.freeze_vit)
+        self.assertEqual(args.image_cache_dir, "data/flickr_images")
+        self.assertEqual(args.vit_model_name, "google/vit-base-patch16-224-in21k")
+
+    def test_greedy_decode_accepts_pixel_values(self):
+        model = DummyGreedyVitModel()
+        pixel_values = torch.randn(1, 3, 224, 224)
+
+        generated = greedy_decode(
+            model,
+            pixel_values=pixel_values,
+            tokenizer=None,
+            max_len=4,
+            bos=1,
+            eos=2,
+        )
+
+        self.assertTrue(model.seen_pixel_values)
+        self.assertEqual(generated.tolist(), [[1, 2]])
 
 
 if __name__ == "__main__":
