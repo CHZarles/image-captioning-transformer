@@ -552,6 +552,15 @@ def resolve_vit_tune_strategy(args):
         return "frozen"
     return "full" if args.encoder_type == "vit" else "na"
 
+def canonicalize_encoder_metadata(args):
+    strategy = resolve_vit_tune_strategy(args)
+    args.vit_tune_strategy = strategy
+    args.freeze_vit = strategy == "frozen"
+    if args.encoder_type == "vgg":
+        args.vit_tune_strategy = "na"
+        args.freeze_vit = False
+    return args
+
 
 def restore_args_from_checkpoint(args, ckpt, checkpoint_path=None):
     config_defaults = {}
@@ -576,7 +585,7 @@ def restore_args_from_checkpoint(args, ckpt, checkpoint_path=None):
             setattr(args, key, ckpt[key])
         elif key in config_defaults:
             setattr(args, key, config_defaults[key])
-    return args
+    return canonicalize_encoder_metadata(args)
 
 
 def train(args):
@@ -606,7 +615,7 @@ def train(args):
         }
         print(f"Loaded vocab_size={args.vocab_size} from checkpoint")
 
-    args.vit_tune_strategy = resolve_vit_tune_strategy(args)
+    canonicalize_encoder_metadata(args)
 
     run_name = (
         args.output_name

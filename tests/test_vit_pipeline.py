@@ -309,7 +309,7 @@ class VitConfigTest(unittest.TestCase):
             restore_args_from_checkpoint(args, checkpoint, checkpoint_path=str(checkpoint_path))
 
         self.assertEqual(args.encoder_type, "vit")
-        self.assertTrue(args.freeze_vit)
+        self.assertFalse(args.freeze_vit)
         self.assertEqual(args.vit_tune_strategy, "partial")
         self.assertEqual(args.vit_unfreeze_last_n, 2)
         self.assertEqual(args.embed_dim, 128)
@@ -358,10 +358,76 @@ class VitConfigTest(unittest.TestCase):
             restore_args_from_checkpoint(args, checkpoint, checkpoint_path=str(checkpoint_path))
 
         self.assertEqual(args.encoder_type, "vit")
-        self.assertTrue(args.freeze_vit)
+        self.assertFalse(args.freeze_vit)
         self.assertEqual(args.vit_tune_strategy, "partial")
         self.assertEqual(args.vit_unfreeze_last_n, 4)
         self.assertEqual(args.embed_dim, 128)
+
+    def test_restore_args_from_checkpoint_canonicalizes_explicit_full_strategy_metadata(self):
+        args = Namespace(
+            encoder_type="vgg",
+            freeze_vit=False,
+            vit_model_name="google/vit-base-patch16-224-in21k",
+            vit_tune_strategy=None,
+            vit_unfreeze_last_n=1,
+            embed_dim=256,
+            num_layers=4,
+            num_heads=8,
+            max_len=64,
+        )
+        checkpoint = {
+            "vocab_size": 10,
+            "word2idx": {"<pad>": 0},
+            "idx2word": {0: "<pad>"},
+            "pad_token_id": 0,
+            "bos_token_id": 1,
+            "eos_token_id": 2,
+            "encoder_type": "vit",
+            "freeze_vit": True,
+            "vit_tune_strategy": "full",
+            "vit_unfreeze_last_n": 2,
+            "vit_model_name": "google/vit-base-patch16-224-in21k",
+        }
+
+        restore_args_from_checkpoint(args, checkpoint)
+
+        self.assertEqual(args.encoder_type, "vit")
+        self.assertFalse(args.freeze_vit)
+        self.assertEqual(args.vit_tune_strategy, "full")
+        self.assertEqual(args.vit_unfreeze_last_n, 2)
+
+    def test_restore_args_from_checkpoint_canonicalizes_vgg_strategy_to_na(self):
+        args = Namespace(
+            encoder_type="vit",
+            freeze_vit=True,
+            vit_model_name="google/vit-base-patch16-224-in21k",
+            vit_tune_strategy="partial",
+            vit_unfreeze_last_n=3,
+            embed_dim=256,
+            num_layers=4,
+            num_heads=8,
+            max_len=64,
+        )
+        checkpoint = {
+            "vocab_size": 10,
+            "word2idx": {"<pad>": 0},
+            "idx2word": {0: "<pad>"},
+            "pad_token_id": 0,
+            "bos_token_id": 1,
+            "eos_token_id": 2,
+            "encoder_type": "vgg",
+            "freeze_vit": True,
+            "vit_tune_strategy": "partial",
+            "vit_unfreeze_last_n": 2,
+            "vit_model_name": "google/vit-base-patch16-224-in21k",
+        }
+
+        restore_args_from_checkpoint(args, checkpoint)
+
+        self.assertEqual(args.encoder_type, "vgg")
+        self.assertFalse(args.freeze_vit)
+        self.assertEqual(args.vit_tune_strategy, "na")
+        self.assertEqual(args.vit_unfreeze_last_n, 2)
 
 
 if __name__ == "__main__":
