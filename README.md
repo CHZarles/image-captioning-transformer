@@ -146,3 +146,34 @@ python train.py \
 - If only a cache directory is available, the code will reuse cached JPGs and attempt Flickr downloads for misses.
 - `--freeze_vit` keeps the pretrained ViT backbone frozen and only trains the patch projection plus decoder.
 - ViT runs are slower and use more GPU memory than the VGG baseline because they operate on raw pixels.
+
+## Formal Caption Ablation Study
+
+Formal study runs use the naming pattern:
+
+```text
+study_<encoder>_<ft>_<decoder>_s<seed>
+```
+
+Examples:
+
+- `study_vgg_na_small_s1`
+- `study_vit_frozen_small_s1`
+- `study_vit_partial_large_s2`
+
+### Render planned study commands
+
+```bash
+/home/charles/miniconda3/bin/python render_study_commands.py --phase phase1
+/home/charles/miniconda3/bin/python render_study_commands.py --phase phase2
+```
+
+### Summarize finished study runs
+
+```bash
+/home/charles/miniconda3/bin/python summarize_study.py
+```
+
+### Pilot baselines
+
+See `docs/phase0_baselines.md` for the frozen phase-0 baseline outputs.
