@@ -310,6 +310,11 @@ def apply_vit_tuning_strategy(vit_backbone, strategy="frozen", unfreeze_last_n=3
     if strategy != "partial":
         raise ValueError(f"Unsupported vit_tune_strategy: {strategy}")
 
+    if unfreeze_last_n > len(blocks):
+        raise ValueError(
+            f"vit_unfreeze_last_n ({unfreeze_last_n}) exceeds available encoder blocks ({len(blocks)})"
+        )
+
     if unfreeze_last_n > 0:
         for block in blocks[-unfreeze_last_n:]:
             for param in block.parameters():

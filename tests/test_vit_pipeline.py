@@ -249,6 +249,12 @@ class VitConfigTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply_vit_tuning_strategy(vit, strategy="partial", unfreeze_last_n=-1)
 
+    def test_apply_vit_tuning_strategy_rejects_oversize_unfreeze_count(self):
+        vit = DummyViTBackbone()
+
+        with self.assertRaises(ValueError):
+            apply_vit_tuning_strategy(vit, strategy="partial", unfreeze_last_n=99)
+
     def test_greedy_decode_accepts_pixel_values(self):
         model = DummyGreedyVitModel()
         pixel_values = torch.randn(1, 3, 224, 224)
