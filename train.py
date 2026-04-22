@@ -288,6 +288,9 @@ class FeatureEncoder(torch.nn.Module):
 
 
 def apply_vit_tuning_strategy(vit_backbone, strategy="frozen", unfreeze_last_n=3):
+    if unfreeze_last_n < 0:
+        raise ValueError("vit_unfreeze_last_n must be >= 0")
+
     blocks = list(getattr(getattr(vit_backbone, "encoder", None), "layer", []))
 
     for param in vit_backbone.parameters():
@@ -507,6 +510,12 @@ def compute_bleu(predictions, references):
 # Training
 # ---------------------------------------------------------------------------
 
+def non_negative_int(value):
+    parsed = int(value)
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("must be >= 0")
+    return parsed
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--epochs", type=int, default=10)
@@ -526,7 +535,7 @@ def parse_args(argv=None):
         choices=["frozen", "partial", "full"],
         default=None,
     )
-    parser.add_argument("--vit_unfreeze_last_n", type=int, default=3)
+    parser.add_argument("--vit_unfreeze_last_n", type=non_negative_int, default=3)
     parser.add_argument(
         "--vit_model_name",
         type=str,

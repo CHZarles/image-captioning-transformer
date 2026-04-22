@@ -158,6 +158,21 @@ class VitModelForwardTest(unittest.TestCase):
         self.assertEqual(model.vit_tune_strategy, "full")
         self.assertTrue(all(p.requires_grad for p in model.vit_backbone.parameters()))
 
+    @patch("train.ViTModel.from_pretrained", return_value=DummyViT())
+    def test_legacy_freeze_vit_flag_defaults_to_frozen_strategy(self, _mock_vit):
+        model = CaptionTransformer(
+            vocab_size=32,
+            embed_dim=128,
+            nhead=4,
+            num_layers=2,
+            encoder_type="vit",
+            vit_model_name="google/vit-base-patch16-224-in21k",
+            freeze_vit=True,
+        )
+
+        self.assertEqual(model.vit_tune_strategy, "frozen")
+        self.assertTrue(all(not p.requires_grad for p in model.vit_backbone.parameters()))
+
 
 class DummyGreedyVitModel(torch.nn.Module):
     def __init__(self):
@@ -212,6 +227,13 @@ class VitConfigTest(unittest.TestCase):
         self.assertEqual(args.vit_tune_strategy, "partial")
         self.assertEqual(args.vit_unfreeze_last_n, 3)
 
+    def test_parse_args_rejects_negative_vit_unfreeze_last_n(self):
+        with self.assertRaises(SystemExit):
+            parse_args([
+                "--encoder_type", "vit",
+                "--vit_unfreeze_last_n", "-1",
+            ])
+
     def test_apply_vit_tuning_strategy_partial_unfreezes_last_blocks(self):
         vit = DummyViTBackbone()
 
@@ -220,6 +242,12 @@ class VitConfigTest(unittest.TestCase):
         frozen_flags = [any(p.requires_grad for p in block.parameters()) for block in vit.encoder.layer]
         self.assertEqual(frozen_flags, [False, False, False, False, True, True])
         self.assertTrue(any(p.requires_grad for p in vit.layernorm.parameters()))
+
+    def test_apply_vit_tuning_strategy_rejects_negative_unfreeze_count(self):
+        vit = DummyViTBackbone()
+
+        with self.assertRaises(ValueError):
+            apply_vit_tuning_strategy(vit, strategy="partial", unfreeze_last_n=-1)
 
     def test_greedy_decode_accepts_pixel_values(self):
         model = DummyGreedyVitModel()
