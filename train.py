@@ -20,11 +20,14 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from torch.utils.data import Dataset, DataLoader
+from torchvision import transforms
 from tqdm import tqdm
 import scipy.io as sio
 import requests
 from io import BytesIO
 from PIL import Image
+
+from vit_image_cache import ensure_local_image
 
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -42,6 +45,21 @@ os.makedirs(IMAGE_CACHE_DIR, exist_ok=True)
 # Karpathy Flickr8k Dataset
 # ---------------------------------------------------------------------------
 
+def build_vit_transform(split):
+    if split == "train":
+        return transforms.Compose([
+            transforms.RandomResizedCrop(224),
+            transforms.RandomHorizontalFlip(),
+            transforms.ToTensor(),
+            transforms.Normalize(mean=(0.5, 0.5, 0.5), std=(0.5, 0.5, 0.5)),
+        ])
+    return transforms.Compose([
+        transforms.Resize(256),
+        transforms.CenterCrop(224),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=(0.5, 0.5, 0.5), std=(0.5, 0.5, 0.5)),
+    ])
+
 class KarpathyFlickr8k(Dataset):
     """Flickr8k from Karpathy's split with pre-extracted VGG features.
 
@@ -50,15 +68,32 @@ class KarpathyFlickr8k(Dataset):
       - vgg_feats.mat : VGG-16 fc7 features (4096-dim) for all images
     """
 
-    def __init__(self, split="train", karpathy_dir=KARPATHY_DIR, max_len=64,
-                 image_cache_dir=IMAGE_CACHE_DIR, vocab_bundle=None):
+    def __init__(
+        self,
+        split="train",
+        karpathy_dir=KARPATHY_DIR,
+        max_len=64,
+        image_cache_dir=IMAGE_CACHE_DIR,
+        vocab_bundle=None,
+        encoder_type="vgg",
+        image_transform=None,
+        metadata_override=None,
+        feature_matrix_override=None,
+        image_loader=None,
+    ):
         super().__init__()
         self.max_len = max_len
         self.image_cache_dir = image_cache_dir
+        self.encoder_type = encoder_type
+        self.image_transform = image_transform or build_vit_transform(split)
+        self.image_loader = image_loader
 
         # Load captions + splits
-        with open(os.path.join(karpathy_dir, "dataset.json")) as f:
-            data = json.load(f)
+        if metadata_override is None:
+            with open(os.path.join(karpathy_dir, "dataset.json")) as f:
+                data = json.load(f)
+        else:
+            data = metadata_override
 
         self.images = data["images"]
         self.split = split
@@ -70,8 +105,13 @@ class KarpathyFlickr8k(Dataset):
             self.images = [img for img in self.images if img["split"] == split]
 
         # Load VGG features
-        mat = sio.loadmat(os.path.join(karpathy_dir, "vgg_feats.mat"))
-        self.features = mat["feats"].T  # (N, 4096)
+        if feature_matrix_override is not None:
+            self.features = feature_matrix_override
+        elif encoder_type == "vgg":
+            mat = sio.loadmat(os.path.join(karpathy_dir, "vgg_feats.mat"))
+            self.features = mat["feats"].T  # (N, 4096)
+        else:
+            self.features = None
 
         # Tokenizer
         self.pad_token_id = 0
@@ -144,6 +184,11 @@ class KarpathyFlickr8k(Dataset):
             return self._img_cache[idx]
 
         img_info = self.images[idx]
+        if self.image_loader is not None:
+            img = self.image_loader(img_info)
+            self._img_cache[idx] = img
+            return img
+
         fname = img_info["filename"]
         photo_id, secret = fname.rsplit(".", 1)[0].split("_")
 
@@ -171,11 +216,17 @@ class KarpathyFlickr8k(Dataset):
         self._img_cache[idx] = img
         return img
 
+    def _load_pil_image(self, img_info):
+        if self.image_loader is not None:
+            return self.image_loader(img_info)
+
+        cache_path = ensure_local_image(img_info, self.image_cache_dir)
+        if cache_path is None:
+            raise RuntimeError(f"Could not cache image: {img_info['filename']}")
+        return Image.open(cache_path).convert("RGB")
+
     def __getitem__(self, idx):
         img = self.images[idx]
-        feat_idx = img["imgid"]
-        feat = torch.tensor(self.features[feat_idx], dtype=torch.float32)
-
         # Use first caption (can be randomized in training)
         tokens = img["sentences"][0]["tokens"]
         cap_ids = self.encode_caption(tokens)
@@ -187,11 +238,17 @@ class KarpathyFlickr8k(Dataset):
             cap_ids.append(self.pad_token_id)
 
         label = torch.tensor(cap_ids, dtype=torch.long)
+        if self.encoder_type == "vit":
+            image = self._load_pil_image(img)
+            pixel_values = self.image_transform(image)
+            return {"pixel_values": pixel_values, "labels": label}
+
+        feat_idx = img["imgid"]
+        feat = torch.tensor(self.features[feat_idx], dtype=torch.float32)
         return {"features": feat, "labels": label}
 
 
 def collate_fn(batch):
-    features = torch.stack([item["features"] for item in batch])
     labels = torch.stack([item["labels"] for item in batch])
     # Shift labels for language modeling: input = <bos>...<eos>, target = ...<eos>
     # Decoder input: all except last token
@@ -199,7 +256,12 @@ def collate_fn(batch):
     # Labels: all except first token (shift right)
     lm_labels = labels[:, 1:].clone()
     lm_labels[lm_labels == 0] = -100  # ignore pad tokens
-    return {"features": features, "decoder_input_ids": decoder_input_ids, "labels": lm_labels}
+    batch_dict = {"decoder_input_ids": decoder_input_ids, "labels": lm_labels}
+    if "features" in batch[0]:
+        batch_dict["features"] = torch.stack([item["features"] for item in batch])
+    else:
+        batch_dict["pixel_values"] = torch.stack([item["pixel_values"] for item in batch])
+    return batch_dict
 
 
 # ---------------------------------------------------------------------------
