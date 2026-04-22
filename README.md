@@ -155,11 +155,15 @@ Formal study runs use the naming pattern:
 study_<encoder>_<ft>_<decoder>_s<seed>
 ```
 
+`<ft>` means the fine-tuning setting, using one of `na`, `frozen`, `partial`, or `full`.
+
 Examples:
 
 - `study_vgg_na_small_s1`
 - `study_vit_frozen_small_s1`
 - `study_vit_partial_large_s2`
+
+The command examples below are planned study workflow commands. They become available once the corresponding implementation tasks land. The paths shown match the current workstation; other environments can substitute their local Python executable.
 
 ### Render planned study commands
 

@@ -7,6 +7,8 @@ These runs are frozen pilot baselines and must not be overwritten by formal stud
 - `outputs/vit_small`
 - `outputs/vit_small_best_eval`
 
+These four paths preserve both the original pilot run directories and the `_best_eval` snapshots. The table below reports only the `_best_eval` evaluation snapshots because those are the pilot-comparison checkpoints; the non-`_best_eval` directories remain preserved artifacts for sanity checks and qualitative examples.
+
 ## Pilot Metrics
 
 | Run | Encoder | BLEU-1 | BLEU-2 | BLEU-3 | BLEU-4 |
