@@ -15,6 +15,7 @@ import json
 import time
 import random
 import argparse
+import sys
 import numpy as np
 import torch
 import matplotlib
@@ -548,10 +549,11 @@ def build_optimizer(model, args):
         else:
             decoder_params.append(param)
 
-    param_groups = [
-        {"params": decoder_params, "lr": args.lr_decoder},
-        {"params": backbone_params, "lr": args.lr_backbone},
-    ]
+    param_groups = []
+    if decoder_params:
+        param_groups.append({"params": decoder_params, "lr": args.lr_decoder})
+    if backbone_params:
+        param_groups.append({"params": backbone_params, "lr": args.lr_backbone})
     return torch.optim.AdamW(param_groups, weight_decay=0.01)
 
 
@@ -583,12 +585,13 @@ def build_run_metadata(
     }
 
 def parse_args(argv=None):
+    raw_argv = list(argv) if argv is not None else sys.argv[1:]
     parser = argparse.ArgumentParser()
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=1e-3)
-    parser.add_argument("--lr_decoder", type=float, default=1e-3)
-    parser.add_argument("--lr_backbone", type=float, default=1e-5)
+    parser.add_argument("--lr_decoder", type=float, default=None)
+    parser.add_argument("--lr_backbone", type=float, default=None)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--embed_dim", type=int, default=256)
     parser.add_argument("--num_layers", type=int, default=4)
@@ -616,7 +619,14 @@ def parse_args(argv=None):
         default="google/vit-base-patch16-224-in21k",
     )
     parser.add_argument("--image_cache_dir", type=str, default=IMAGE_CACHE_DIR)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+
+    legacy_lr_explicit = any(arg == "--lr" or arg.startswith("--lr=") for arg in raw_argv)
+    if args.lr_decoder is None:
+        args.lr_decoder = args.lr if legacy_lr_explicit else 1e-3
+    if args.lr_backbone is None:
+        args.lr_backbone = args.lr if legacy_lr_explicit else 1e-5
+    return args
 
 
 def resolve_vit_tune_strategy(args):
@@ -655,6 +665,10 @@ def restore_args_from_checkpoint(args, ckpt, checkpoint_path=None):
         "num_layers",
         "num_heads",
         "max_len",
+        "seed",
+        "decoder_size_tag",
+        "lr_decoder",
+        "lr_backbone",
     ):
         if key in ckpt:
             setattr(args, key, ckpt[key])
