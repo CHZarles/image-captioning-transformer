@@ -492,6 +492,30 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+def restore_args_from_checkpoint(args, ckpt, checkpoint_path=None):
+    config_defaults = {}
+    if checkpoint_path:
+        config_path = os.path.join(os.path.dirname(checkpoint_path), "config.json")
+        if os.path.exists(config_path):
+            with open(config_path) as f:
+                config_defaults = json.load(f)
+
+    for key in (
+        "encoder_type",
+        "freeze_vit",
+        "vit_model_name",
+        "embed_dim",
+        "num_layers",
+        "num_heads",
+        "max_len",
+    ):
+        if key in ckpt:
+            setattr(args, key, ckpt[key])
+        elif key in config_defaults:
+            setattr(args, key, config_defaults[key])
+    return args
+
+
 def train(args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -507,9 +531,7 @@ def train(args):
     # Load checkpoint vocab FIRST if provided (so datasets use correct vocab)
     if args.checkpoint:
         ckpt = torch.load(args.checkpoint, map_location=device, weights_only=False)
-        args.encoder_type = ckpt.get("encoder_type", args.encoder_type)
-        args.freeze_vit = ckpt.get("freeze_vit", args.freeze_vit)
-        args.vit_model_name = ckpt.get("vit_model_name", args.vit_model_name)
+        restore_args_from_checkpoint(args, ckpt, checkpoint_path=args.checkpoint)
         args.vocab_size = ckpt["vocab_size"]
         ckpt_vocab_bundle = {
             "word2idx": ckpt["word2idx"],
@@ -691,6 +713,10 @@ def train(args):
                     "encoder_type": args.encoder_type,
                     "freeze_vit": args.freeze_vit,
                     "vit_model_name": args.vit_model_name,
+                    "embed_dim": args.embed_dim,
+                    "num_layers": args.num_layers,
+                    "num_heads": args.num_heads,
+                    "max_len": args.max_len,
                     "vocab_size": train_ds.vocab_size,
                     "word2idx": train_ds.word2idx,
                     "idx2word": train_ds.idx2word,

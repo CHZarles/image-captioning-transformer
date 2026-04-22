@@ -21,11 +21,11 @@ This project implements an image captioning model using:
 # Small model (fast, ~3 min/epoch on RTX 4060)
 python train.py --output_name small --epochs 15 --batch_size 64 --embed_dim 128 --num_layers 2 --num_heads 4 --lr 1e-3
 
-# ViT small (slower, downloads/caches Flickr images into data/flickr_images/)
+# ViT small (recommended: point --image_cache_dir to a full local Flickr8k image folder)
 python train.py \
   --encoder_type vit \
   --freeze_vit \
-  --image_cache_dir data/flickr_images \
+  --image_cache_dir data/Flicker8k_Dataset \
   --output_name vit_small \
   --epochs 15 \
   --batch_size 16 \
@@ -142,6 +142,7 @@ python train.py \
 ## Notes
 
 - `--encoder_type vgg` uses `vgg_feats.mat` and keeps the original fast baseline path.
-- `--encoder_type vit` downloads Flickr images on demand and caches them under `--image_cache_dir`.
+- `--encoder_type vit` works best when `--image_cache_dir` points at a full local Flickr8k JPG directory such as `data/Flicker8k_Dataset/`.
+- If only a cache directory is available, the code will reuse cached JPGs and attempt Flickr downloads for misses.
 - `--freeze_vit` keeps the pretrained ViT backbone frozen and only trains the patch projection plus decoder.
 - ViT runs are slower and use more GPU memory than the VGG baseline because they operate on raw pixels.

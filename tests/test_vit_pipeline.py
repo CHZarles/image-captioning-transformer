@@ -1,11 +1,22 @@
 import unittest
 import types
+import json
+import tempfile
+from argparse import Namespace
+from pathlib import Path
 from unittest.mock import patch
 
 import torch
 from PIL import Image
 
-from train import CaptionTransformer, KarpathyFlickr8k, collate_fn, greedy_decode, parse_args
+from train import (
+    CaptionTransformer,
+    KarpathyFlickr8k,
+    collate_fn,
+    greedy_decode,
+    parse_args,
+    restore_args_from_checkpoint,
+)
 
 
 class VitDatasetPipelineTest(unittest.TestCase):
@@ -162,6 +173,52 @@ class VitConfigTest(unittest.TestCase):
 
         self.assertTrue(model.seen_pixel_values)
         self.assertEqual(generated.tolist(), [[1, 2]])
+
+    def test_restore_args_from_checkpoint_uses_sibling_config_for_model_shape(self):
+        args = Namespace(
+            encoder_type="vgg",
+            freeze_vit=False,
+            vit_model_name="google/vit-base-patch16-224-in21k",
+            embed_dim=256,
+            num_layers=4,
+            num_heads=8,
+            max_len=64,
+        )
+        checkpoint = {
+            "vocab_size": 10,
+            "word2idx": {"<pad>": 0},
+            "idx2word": {0: "<pad>"},
+            "pad_token_id": 0,
+            "bos_token_id": 1,
+            "eos_token_id": 2,
+            "encoder_type": "vit",
+            "freeze_vit": True,
+            "vit_model_name": "google/vit-base-patch16-224-in21k",
+        }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            checkpoint_path = Path(tmpdir) / "best_model.pt"
+            checkpoint_path.write_bytes(b"stub")
+            config_path = checkpoint_path.parent / "config.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "embed_dim": 128,
+                        "num_layers": 2,
+                        "num_heads": 4,
+                        "max_len": 48,
+                    }
+                )
+            )
+
+            restore_args_from_checkpoint(args, checkpoint, checkpoint_path=str(checkpoint_path))
+
+        self.assertEqual(args.encoder_type, "vit")
+        self.assertTrue(args.freeze_vit)
+        self.assertEqual(args.embed_dim, 128)
+        self.assertEqual(args.num_layers, 2)
+        self.assertEqual(args.num_heads, 4)
+        self.assertEqual(args.max_len, 48)
 
 
 if __name__ == "__main__":
