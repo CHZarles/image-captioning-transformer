@@ -142,6 +142,22 @@ class VitModelForwardTest(unittest.TestCase):
         self.assertEqual(tuple(memory.shape), (2, 196, 128))
         self.assertEqual(tuple(logits.shape), (2, 5, 32))
 
+    @patch("train.ViTModel.from_pretrained", return_value=DummyViT())
+    def test_explicit_vit_tune_strategy_takes_precedence_over_freeze_flag(self, _mock_vit):
+        model = CaptionTransformer(
+            vocab_size=32,
+            embed_dim=128,
+            nhead=4,
+            num_layers=2,
+            encoder_type="vit",
+            vit_model_name="google/vit-base-patch16-224-in21k",
+            freeze_vit=True,
+            vit_tune_strategy="full",
+        )
+
+        self.assertEqual(model.vit_tune_strategy, "full")
+        self.assertTrue(all(p.requires_grad for p in model.vit_backbone.parameters()))
+
 
 class DummyGreedyVitModel(torch.nn.Module):
     def __init__(self):
@@ -272,6 +288,52 @@ class VitConfigTest(unittest.TestCase):
         self.assertEqual(args.num_layers, 2)
         self.assertEqual(args.num_heads, 4)
         self.assertEqual(args.max_len, 48)
+
+    def test_restore_args_from_checkpoint_falls_back_to_config_for_vit_fields(self):
+        args = Namespace(
+            encoder_type="vgg",
+            freeze_vit=False,
+            vit_model_name="google/vit-base-patch16-224-in21k",
+            vit_tune_strategy="frozen",
+            vit_unfreeze_last_n=1,
+            embed_dim=256,
+            num_layers=4,
+            num_heads=8,
+            max_len=64,
+        )
+        checkpoint = {
+            "vocab_size": 10,
+            "word2idx": {"<pad>": 0},
+            "idx2word": {0: "<pad>"},
+            "pad_token_id": 0,
+            "bos_token_id": 1,
+            "eos_token_id": 2,
+            "encoder_type": "vit",
+            "freeze_vit": True,
+            "vit_model_name": "google/vit-base-patch16-224-in21k",
+        }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            checkpoint_path = Path(tmpdir) / "best_model.pt"
+            checkpoint_path.write_bytes(b"stub")
+            config_path = checkpoint_path.parent / "config.json"
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "vit_tune_strategy": "partial",
+                        "vit_unfreeze_last_n": 4,
+                        "embed_dim": 128,
+                    }
+                )
+            )
+
+            restore_args_from_checkpoint(args, checkpoint, checkpoint_path=str(checkpoint_path))
+
+        self.assertEqual(args.encoder_type, "vit")
+        self.assertTrue(args.freeze_vit)
+        self.assertEqual(args.vit_tune_strategy, "partial")
+        self.assertEqual(args.vit_unfreeze_last_n, 4)
+        self.assertEqual(args.embed_dim, 128)
 
 
 if __name__ == "__main__":

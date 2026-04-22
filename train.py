@@ -359,8 +359,6 @@ class CaptionTransformer(torch.nn.Module):
             strategy = vit_tune_strategy
             if strategy is None:
                 strategy = "frozen" if freeze_vit else "full"
-            elif freeze_vit and strategy == "full":
-                strategy = "frozen"
             self.vit_tune_strategy = strategy
             apply_vit_tuning_strategy(self.vit_backbone, strategy, vit_unfreeze_last_n)
             self.visual_projection = torch.nn.Linear(
