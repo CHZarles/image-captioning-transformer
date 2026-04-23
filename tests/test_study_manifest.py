@@ -112,6 +112,18 @@ class StudyManifestTest(unittest.TestCase):
 
         self.assertEqual([run["run_name"] for run in extension_runs], ["study_vgg_na_small_s2"])
 
+    def test_default_manifest_includes_phase3_min_extension_runs(self):
+        extension_runs = load_manifest(DEFAULT_MANIFEST, phase="phase3_min_extension")
+
+        self.assertEqual(
+            [run["run_name"] for run in extension_runs],
+            [
+                "study_vit_partial_large_s1",
+                "study_vit_partial_large_s2",
+                "study_vit_partial_large_s3",
+            ],
+        )
+
     def test_render_command_omits_vit_flags_for_vgg_run(self):
         run = {
             "run_name": "study_vgg_na_small_s1",

@@ -46,3 +46,5 @@ The smallest follow-up that still answers an open research question is:
 - `ViT + partial + large`
 
 This preserves the encoder and decoder size while changing only the fine-tuning strategy, which isolates whether the large decoder failure is tied specifically to full fine-tuning.
+
+This follow-up is tracked as `phase3_min_extension` in the study manifest and intentionally does not change learning rates, decoder size, or dataset settings.

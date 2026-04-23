@@ -271,6 +271,57 @@
       "lr_decoder": 0.001,
       "lr_backbone": 0.00001,
       "image_cache_dir": "data/Flicker8k_Dataset"
+    },
+    {
+      "phase": "phase3_min_extension",
+      "run_name": "study_vit_partial_large_s1",
+      "encoder_type": "vit",
+      "vit_tune_strategy": "partial",
+      "vit_unfreeze_last_n": 3,
+      "decoder_size_tag": "large",
+      "embed_dim": 256,
+      "num_layers": 4,
+      "num_heads": 8,
+      "epochs": 15,
+      "batch_size": 16,
+      "seed": 1,
+      "lr_decoder": 0.001,
+      "lr_backbone": 0.00001,
+      "image_cache_dir": "data/Flicker8k_Dataset"
+    },
+    {
+      "phase": "phase3_min_extension",
+      "run_name": "study_vit_partial_large_s2",
+      "encoder_type": "vit",
+      "vit_tune_strategy": "partial",
+      "vit_unfreeze_last_n": 3,
+      "decoder_size_tag": "large",
+      "embed_dim": 256,
+      "num_layers": 4,
+      "num_heads": 8,
+      "epochs": 15,
+      "batch_size": 16,
+      "seed": 2,
+      "lr_decoder": 0.001,
+      "lr_backbone": 0.00001,
+      "image_cache_dir": "data/Flicker8k_Dataset"
+    },
+    {
+      "phase": "phase3_min_extension",
+      "run_name": "study_vit_partial_large_s3",
+      "encoder_type": "vit",
+      "vit_tune_strategy": "partial",
+      "vit_unfreeze_last_n": 3,
+      "decoder_size_tag": "large",
+      "embed_dim": 256,
+      "num_layers": 4,
+      "num_heads": 8,
+      "epochs": 15,
+      "batch_size": 16,
+      "seed": 3,
+      "lr_decoder": 0.001,
+      "lr_backbone": 0.00001,
+      "image_cache_dir": "data/Flicker8k_Dataset"
     }
   ]
 }

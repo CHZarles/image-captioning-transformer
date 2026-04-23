@@ -170,6 +170,7 @@ The command examples below are planned study workflow commands. They become avai
 ```bash
 /home/charles/miniconda3/bin/python render_study_commands.py --phase phase1
 /home/charles/miniconda3/bin/python render_study_commands.py --phase phase2
+/home/charles/miniconda3/bin/python render_study_commands.py --phase phase3_min_extension
 ```
 
 ### Summarize finished study runs
@@ -193,3 +194,8 @@ This lets one notebook compare pilot runs and formal `study_*` runs using the sa
 ### Pilot baselines
 
 See `docs/phase0_baselines.md` for the frozen phase-0 baseline outputs.
+
+### Current study notes
+
+- `docs/phase1_screening_summary.md` records the Phase 1 screening and the selection of `full` and `partial`
+- `docs/phase2_decoder_capacity_summary.md` records the completed Phase 2 decoder-capacity runs and their conclusions
