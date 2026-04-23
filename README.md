@@ -178,6 +178,18 @@ The command examples below are planned study workflow commands. They become avai
 /home/charles/miniconda3/bin/python summarize_study.py
 ```
 
+### Compare any two completed runs in the notebook
+
+Edit the `RUN_A` and `RUN_B` dictionaries near the top of `inference_demo.ipynb`.
+Each dictionary should provide:
+
+- `label`
+- `checkpoint`
+- `config`
+- `results`
+
+This lets one notebook compare pilot runs and formal `study_*` runs using the same workflow.
+
 ### Pilot baselines
 
 See `docs/phase0_baselines.md` for the frozen phase-0 baseline outputs.
