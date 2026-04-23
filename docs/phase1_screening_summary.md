@@ -37,11 +37,15 @@ The selection follows the project rule of comparing mean BLEU-4 first, then BLEU
 
 ## Next Step
 
-The multi-seed extension now runs:
+The multi-seed extension is split into two tracked phases:
 
-- `study_vit_full_small_s2`
-- `study_vit_full_small_s3`
-- `study_vit_partial_small_s2`
-- `study_vit_partial_small_s3`
+- `phase1_vit_extension`
+  - `study_vit_full_small_s2`
+  - `study_vit_full_small_s3`
+  - `study_vit_partial_small_s2`
+  - `study_vit_partial_small_s3`
+- `phase1_vgg_extension`
+  - `study_vgg_na_small_s2`
+  - `study_vgg_na_small_s3`
 
-The VGG `s2/s3` extension is not included in the current run set because the immediate follow-up focused on comparing the selected ViT strategies across seeds.
+This keeps the formal study matrix aligned with the design while still allowing ViT and VGG follow-up runs to be launched independently.

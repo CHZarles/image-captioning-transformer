@@ -78,11 +78,12 @@ class StudyManifestTest(unittest.TestCase):
         self.assertIn("--lr_backbone 1e-05", command)
         self.assertIn("--output_name study_vit_partial_small_s1", command)
 
-    def test_load_manifest_returns_phase1_extension_runs(self):
+    def test_load_manifest_returns_phase1_vit_extension_runs(self):
         payload = {
             "runs": [
                 {"phase": "phase1", "run_name": "study_vgg_na_small_s1", "encoder_type": "vgg"},
-                {"phase": "phase1_extension", "run_name": "study_vit_full_small_s2", "encoder_type": "vit"},
+                {"phase": "phase1_vit_extension", "run_name": "study_vit_full_small_s2", "encoder_type": "vit"},
+                {"phase": "phase1_vgg_extension", "run_name": "study_vgg_na_small_s2", "encoder_type": "vgg"},
                 {"phase": "phase2", "run_name": "study_vit_full_large_s1", "encoder_type": "vit"},
             ]
         }
@@ -90,9 +91,26 @@ class StudyManifestTest(unittest.TestCase):
             path = Path(tmpdir) / "study_manifest.json"
             path.write_text(json.dumps(payload))
 
-            extension_runs = load_manifest(path, phase="phase1_extension")
+            extension_runs = load_manifest(path, phase="phase1_vit_extension")
 
         self.assertEqual([run["run_name"] for run in extension_runs], ["study_vit_full_small_s2"])
+
+    def test_load_manifest_returns_phase1_vgg_extension_runs(self):
+        payload = {
+            "runs": [
+                {"phase": "phase1", "run_name": "study_vgg_na_small_s1", "encoder_type": "vgg"},
+                {"phase": "phase1_vit_extension", "run_name": "study_vit_full_small_s2", "encoder_type": "vit"},
+                {"phase": "phase1_vgg_extension", "run_name": "study_vgg_na_small_s2", "encoder_type": "vgg"},
+                {"phase": "phase2", "run_name": "study_vit_full_large_s1", "encoder_type": "vit"},
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "study_manifest.json"
+            path.write_text(json.dumps(payload))
+
+            extension_runs = load_manifest(path, phase="phase1_vgg_extension")
+
+        self.assertEqual([run["run_name"] for run in extension_runs], ["study_vgg_na_small_s2"])
 
     def test_render_command_omits_vit_flags_for_vgg_run(self):
         run = {

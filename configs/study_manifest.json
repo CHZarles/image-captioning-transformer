@@ -69,7 +69,41 @@
       "image_cache_dir": "data/Flicker8k_Dataset"
     },
     {
-      "phase": "phase1_extension",
+      "phase": "phase1_vgg_extension",
+      "run_name": "study_vgg_na_small_s2",
+      "encoder_type": "vgg",
+      "vit_tune_strategy": "na",
+      "vit_unfreeze_last_n": 0,
+      "decoder_size_tag": "small",
+      "embed_dim": 128,
+      "num_layers": 2,
+      "num_heads": 4,
+      "epochs": 15,
+      "batch_size": 64,
+      "seed": 2,
+      "lr_decoder": 0.001,
+      "lr_backbone": 0.001,
+      "image_cache_dir": "data/Flicker8k_Dataset"
+    },
+    {
+      "phase": "phase1_vgg_extension",
+      "run_name": "study_vgg_na_small_s3",
+      "encoder_type": "vgg",
+      "vit_tune_strategy": "na",
+      "vit_unfreeze_last_n": 0,
+      "decoder_size_tag": "small",
+      "embed_dim": 128,
+      "num_layers": 2,
+      "num_heads": 4,
+      "epochs": 15,
+      "batch_size": 64,
+      "seed": 3,
+      "lr_decoder": 0.001,
+      "lr_backbone": 0.001,
+      "image_cache_dir": "data/Flicker8k_Dataset"
+    },
+    {
+      "phase": "phase1_vit_extension",
       "run_name": "study_vit_partial_small_s2",
       "encoder_type": "vit",
       "vit_tune_strategy": "partial",
@@ -86,7 +120,7 @@
       "image_cache_dir": "data/Flicker8k_Dataset"
     },
     {
-      "phase": "phase1_extension",
+      "phase": "phase1_vit_extension",
       "run_name": "study_vit_partial_small_s3",
       "encoder_type": "vit",
       "vit_tune_strategy": "partial",
@@ -103,7 +137,7 @@
       "image_cache_dir": "data/Flicker8k_Dataset"
     },
     {
-      "phase": "phase1_extension",
+      "phase": "phase1_vit_extension",
       "run_name": "study_vit_full_small_s2",
       "encoder_type": "vit",
       "vit_tune_strategy": "full",
@@ -120,7 +154,7 @@
       "image_cache_dir": "data/Flicker8k_Dataset"
     },
     {
-      "phase": "phase1_extension",
+      "phase": "phase1_vit_extension",
       "run_name": "study_vit_full_small_s3",
       "encoder_type": "vit",
       "vit_tune_strategy": "full",
