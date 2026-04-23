@@ -1,9 +1,10 @@
 import argparse
 import json
+import sys
 from pathlib import Path
 
 
-PYTHON_BIN = "/home/charles/miniconda3/bin/python"
+PYTHON_BIN = sys.executable
 REPO_ROOT = Path(__file__).resolve().parent
 DEFAULT_MANIFEST = REPO_ROOT / "configs" / "study_manifest.json"
 TRAIN_SCRIPT = REPO_ROOT / "train.py"
