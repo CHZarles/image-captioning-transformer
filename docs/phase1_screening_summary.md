@@ -35,6 +35,27 @@ The selection follows the project rule of comparing mean BLEU-4 first, then BLEU
 - `ViT frozen` is the cheapest ViT setting and remains a useful cost baseline.
 - VGG is still faster, but its caption quality is lower than all three ViT strategies in this screening pass.
 
+## Multi-Seed Summary
+
+| Encoder | Strategy | Seeds | Mean BLEU-4 | Std BLEU-4 | Mean epoch time | Mean peak GPU |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| VGG | `na` | 3 | 6.17 | 0.04 | 3.68 s | 634 MB |
+| ViT | `frozen` | 1 | 7.40 | 0.00 | 191.49 s | 571 MB |
+| ViT | `partial` | 3 | 7.57 | 0.09 | 185.95 s | 1197 MB |
+| ViT | `full` | 3 | 7.78 | 0.09 | 191.83 s | 3272 MB |
+
+The complete multi-seed ranking is:
+
+1. `full`
+2. `partial`
+3. `frozen`
+4. `vgg na`
+
+So the Phase 2 choice is:
+
+- `best = full`
+- `second_best = partial`
+
 ## Next Step
 
 The multi-seed extension is split into two tracked phases:
